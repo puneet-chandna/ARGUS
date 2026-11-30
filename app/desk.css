@@ -270,6 +270,19 @@
   transform: translateY(-1px) rotate(45deg);
 }
 .workspace .consent:has(input:disabled) { cursor: not-allowed; }
+.workspace .ocr-cache-choice {
+  align-items: flex-start;
+  width: 100%;
+  min-height: 44px;
+  margin-block-end: 8px;
+  padding: 14px;
+  border: 1px solid var(--control-line);
+  border-radius: var(--radius);
+  background: var(--accent-soft);
+}
+.workspace .ocr-cache-choice input { margin-block-start: 2px; }
+.ocr-cache-choice strong { display: block; font-size: 1rem; }
+.ocr-cache-choice #ocr-cache-description { display: block; margin-block-start: 3px; color: var(--text-muted); font-size: .9375rem; }
 @media (forced-colors: active) {
   .workspace .consent input { appearance: auto; }
   .workspace .consent input:checked::before { content: none; }

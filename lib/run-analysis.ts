@@ -6,7 +6,7 @@ import { HttpError } from "./http.ts";
 import { estimateSeconds, type CacheCheck, type RunProgress, type Stage } from "./progress.ts";
 import { applyRating, type Report } from "./report.ts";
 import { canRetryOcr, type runStore, type StoredRun } from "./runs.ts";
-import { checksum } from "./upload.ts";
+import { checksum, requireConsent } from "./upload.ts";
 import { rebindExtraction, reuseConfirmations } from "./verified-ocr.ts";
 import { targetedReread } from "./reread.ts";
 import { mergeOcrRetry } from "./retry-ocr.ts";
@@ -21,7 +21,13 @@ export function fakeSlow() {
   if (mode === "miss" || mode === "miss-fail" || mode === "partial" || mode === "cache-hit") return mode;
 }
 
-export async function lookupCache(store: Store, hash: string) {
+export function requireFreshOcrAvailability() {
+  if (!fakeSlow() && liveOcrStatus() !== "ready") throw new HttpError(503, "Fresh OCR is unavailable. Try again later.");
+}
+
+export async function lookupCache(store: Store, hash: string, reuseSavedOcr = true) {
+  if (!reuseSavedOcr) return { check: { cache: "miss", pagesTotal: null, pagesCached: 0 },
+    reusable: null, reviewed: null } satisfies CacheLookup;
   const fake = fakeSlow();
   if (fake) {
     const cache = fake === "cache-hit" ? "hit" : fake === "partial" ? "partial" : "miss";
@@ -42,8 +48,13 @@ export async function startAnalysis(store: Store, run: StoredRun, cached?: Cache
   if (retryOcr && !canRetryOcr(run)) throw new HttpError(409, "An OCR retry is unavailable for this run.");
   if (retryOcr && liveOcrStatus() !== "ready") throw new HttpError(503, "OCR readers are unavailable. Try the saved PDF again later.");
   if (!retryOcr && (run.status === "complete" || (run.status === "processing" && Date.parse(run.lease_until ?? "") > Date.now()))) return run;
-  const lookup: CacheLookup = retryOcr ? { check: { cache: "miss", pagesTotal: run.pages_total, pagesCached: 0 }, reusable: null, reviewed: null }
-    : cached ?? await lookupCache(store, run.checksum);
+  const fake = fakeSlow();
+  const reuseSavedOcr = run.reuse_saved_ocr !== false;
+  if (!reuseSavedOcr) {
+    requireConsent("miss", run.allow_cloud);
+    requireFreshOcrAvailability();
+  }
+  const lookup = !retryOcr && reuseSavedOcr && cached ? cached : await lookupCache(store, run.checksum, reuseSavedOcr && !retryOcr);
   const claim = retryOcr ? await store.claimOcrRetry(run) : await store.claim(run.id);
   if (!claim) {
     const current = await store.get(run.id);
@@ -52,10 +63,9 @@ export async function startAnalysis(store: Store, run: StoredRun, cached?: Cache
   }
   const previous = retryOcr ? claim.result : null;
 
-  const fake = fakeSlow();
   const now = new Date().toISOString();
   const total = fake ? 15 : claim.pages_total;
-  const cachedPages = fake === "partial" ? [1, 2, 3, 4, 5, 12, 13, 14, 15] : [];
+  const cachedPages = fake === "partial" && lookup.check.cache === "partial" ? [1, 2, 3, 4, 5, 12, 13, 14, 15] : [];
   const mode: "instant" | "live" = lookup.check.cache === "hit" ? "instant" : "live";
   let progress: RunProgress = {
     stage: "uploading", status: "processing", pagesDone: cachedPages.length, pagesTotal: total,
@@ -99,7 +109,7 @@ export async function startAnalysis(store: Store, run: StoredRun, cached?: Cache
     let reason: string | null = null;
     try {
       let extraction: Extraction;
-      if (lookup.reusable || (fake === "cache-hit" && !retryOcr)) {
+      if (lookup.reusable || (fake === "cache-hit" && lookup.check.cache === "hit")) {
         extraction = lookup.reusable ? rebindExtraction(lookup.reusable, claim!.filename) : extractionStub;
         move("resolving");
       } else {
@@ -137,7 +147,7 @@ export async function startAnalysis(store: Store, run: StoredRun, cached?: Cache
                 reserve: () => store.reserveReread(claim!), reserveGemini: () => store.reserveGemini(claim!),
                 onSend: page => { externalPages.add(page); },
               });
-            });
+            }, reuseSavedOcr);
         }
         if (externalPages.size && progress.pagesDone === progress.pagesTotal && !Object.keys(extraction.reader_failures).length) {
           telemetry = (performance.now() - readStarted) / 1000 / externalPages.size;

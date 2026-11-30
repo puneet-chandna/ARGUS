@@ -7,7 +7,7 @@ import type { DragEvent, FormEvent } from "react";
 import type { OcrMode } from "../lib/ocr-status";
 import { ocrDescription } from "./ocr";
 import { ReadingStage } from "./reading-eye";
-import { useCachePreflight } from "./cache-preflight";
+import { unknownCache, useCachePreflight } from "./cache-preflight";
 import { paintResult, useAnalysisMotion } from "./analysis-motion";
 import { estimateCopy, type CacheCheck, type RunProgress } from "../lib/progress";
 import { RunResult } from "./report";
@@ -252,6 +252,7 @@ function Workspace({ onUnauthorized, sessionError, historyOpen, setHistoryOpen, 
   const drawer = useRef<HTMLDialogElement>(null);
   const [compact, setCompact] = useState(false);
   const [consent, setConsent] = useState(false);
+  const [reuseSavedOcr, setReuseSavedOcr] = useState(true);
   const [fileError, setFileError] = useState("");
   const [restart, setRestart] = useState(0);
   const [historyLoaded, setHistoryLoaded] = useState(false);
@@ -282,12 +283,13 @@ function Workspace({ onUnauthorized, sessionError, historyOpen, setHistoryOpen, 
   const [error, setError] = useState("");
   const selected = useRef("");
   const focusRequested = useRef("");
-  const pendingUpload = useRef<{ file: File; allowCloud: boolean; key: string } | null>(null);
+  const pendingUpload = useRef<{ file: File; allowCloud: boolean; reuseSavedOcr: boolean; key: string } | null>(null);
   const live = useRef(false);
   const onAuthError = useRef(onUnauthorized);
   const [forceConsent, setForceConsent] = useState(false);
   const checked = useCachePreflight(file, onAuthError);
-  const preflight: CacheCheck | undefined = forceConsent ? { cache: "miss", pagesTotal: null, pagesCached: 0 } : checked;
+  const preflight = !reuseSavedOcr ? { ...unknownCache, pagesTotal: checked?.pagesTotal ?? null } : forceConsent ? unknownCache : checked;
+  const freshOcrUnavailable = !reuseSavedOcr && ocr?.live !== "ready";
   const stageVisible = surface === "short" || surface === "full";
   const showIntake = surface === "intake";
   const uploading = submitting || working;
@@ -598,6 +600,7 @@ function Workspace({ onUnauthorized, sessionError, historyOpen, setHistoryOpen, 
   function chooseFile(next: File | null) {
     if (!next) return;
     setForceConsent(false);
+    setReuseSavedOcr(true);
     if ((!next.name.toLowerCase().endsWith(".pdf") && next.type !== "application/pdf") ||
       !next.size || next.size > 20 * 1024 * 1024) {
       if (picker.current) picker.current.value = "";
@@ -628,14 +631,16 @@ function Workspace({ onUnauthorized, sessionError, historyOpen, setHistoryOpen, 
   async function upload(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = event.currentTarget;
-    if (!file || !preflight || (preflight.cache !== "hit" && !consent) || fileError || uploading) return;
+    if (!file || !preflight || (preflight.cache !== "hit" && !consent) || freshOcrUnavailable || fileError || uploading) return;
     const data = new FormData(form);
     data.set("pdf", file);
+    data.set("reuseSavedOcr", String(reuseSavedOcr));
     const allowCloud = preflight.cache !== "hit" && consent;
     if (allowCloud) data.set("allowCloud", "true");
     else data.delete("allowCloud");
-    if (pendingUpload.current?.file !== file || pendingUpload.current.allowCloud !== allowCloud) {
-      pendingUpload.current = { file, allowCloud, key: crypto.randomUUID() };
+    if (pendingUpload.current?.file !== file || pendingUpload.current.allowCloud !== allowCloud ||
+        pendingUpload.current.reuseSavedOcr !== reuseSavedOcr) {
+      pendingUpload.current = { file, allowCloud, reuseSavedOcr, key: crypto.randomUUID() };
     }
     const key = pendingUpload.current.key;
     lastProgress.current = null;
@@ -738,6 +743,7 @@ function Workspace({ onUnauthorized, sessionError, historyOpen, setHistoryOpen, 
     setActive(null);
     setRun(null);
     setError("");
+    setReuseSavedOcr(true);
     const path = session.preferences?.landing === "last" ? "/workspace?new=1" : "/workspace";
     window.history.replaceState(null, "", path);
     onLocation("/workspace?new=1");
@@ -798,13 +804,14 @@ function Workspace({ onUnauthorized, sessionError, historyOpen, setHistoryOpen, 
   </>;
   const hit = preflight?.cache === "hit";
   const remaining = preflight?.pagesTotal != null ? preflight.pagesTotal - preflight.pagesCached : null;
-  const expectation = !preflight ? "" : hit ? "Analyzed before. Result is instant, no external OCR needed." :
-    `${preflight.cache === "partial" ? "Some pages are already analyzed." : "New PDF."} ${remaining != null
+  const expectation = !file || !preflight ? "" : hit ? "Analyzed before. Result is instant, no external OCR needed." :
+    `${!reuseSavedOcr ? "Fresh OCR selected." : preflight.cache === "partial" ? "Some pages are already analyzed." : "New PDF."} ${remaining != null
       ? `Live OCR for ${remaining} of ${preflight.pagesTotal} pages, ${preflight.estimatedSeconds
         ? `usually ${estimateCopy(preflight.estimatedSeconds)}` : "this can take a few minutes"}.`
       : "Live OCR can take a few minutes."}`;
   const submitHint = !file ? "Choose a PDF to continue." : !preflight ? "Checking for saved analysis…" :
-    !hit && !consent ? "Check the box to allow live OCR." : "";
+    freshOcrUnavailable ? "Fresh OCR is unavailable. Reuse saved OCR or try again later." :
+    !hit && !consent ? "Confirm external OCR consent to continue." : "";
 
   return <div className="workspace">
     {compact ? <dialog ref={drawer} className="history history-drawer" id="history" aria-labelledby="history-title"
@@ -887,6 +894,7 @@ function Workspace({ onUnauthorized, sessionError, historyOpen, setHistoryOpen, 
                     setFile(null);
                     setForceConsent(false);
                     setConsent(false);
+                    setReuseSavedOcr(true);
                     setFileError("");
                     setError("");
                     choose.current?.focus();
@@ -898,6 +906,17 @@ function Workspace({ onUnauthorized, sessionError, historyOpen, setHistoryOpen, 
               </div>
               <p className="intake-value">You get the commission rate, the exact grid cell it came from, or a clear 'cannot determine'.</p>
               <div className="upload-consent">
+                {file && <label className="consent ocr-cache-choice">
+                  <input type="checkbox" checked={reuseSavedOcr} aria-labelledby="ocr-cache-label" aria-describedby="ocr-cache-description"
+                    onChange={event => {
+                      setReuseSavedOcr(event.target.checked);
+                      if (fileError.includes("consent")) setFileError("");
+                    }} />
+                  <span>
+                    <strong id="ocr-cache-label">Reuse saved OCR when available</strong>
+                    <span id="ocr-cache-description">Uses saved readings for this exact PDF. Uncheck to read every page again with your external OCR approval.</span>
+                  </span>
+                </label>}
                 <div className="ocr-mode" data-mode={ocr?.live === "ready" ? "live" : "limited"}>
                   <span className="signal" aria-hidden="true" />
                   <div>
@@ -914,7 +933,7 @@ function Workspace({ onUnauthorized, sessionError, historyOpen, setHistoryOpen, 
                 </div>
                 <div className="form-actions">
                   <button className="button primary" type="submit" aria-describedby={submitHint && !uploading ? "submit-hint" : undefined}
-                    disabled={uploading || !file || !preflight || (!hit && !consent) || Boolean(fileError)}>
+                    disabled={uploading || !file || !preflight || (!hit && !consent) || freshOcrUnavailable || Boolean(fileError)}>
                     {submitting ? "Opening analysis…" : "Analyze policy"}
                   </button>
                   {!uploading && submitHint && <p id="submit-hint">{submitHint}</p>}

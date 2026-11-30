@@ -33,7 +33,7 @@ for (const width of [1440, 390]) {
     await page.goto("/workspace");
 
     const analyze = page.getByRole("button", { name: "Analyze policy" });
-    const consent = page.getByRole("checkbox");
+    const consent = page.getByRole("checkbox", { name: consentLabel });
     const file = page.locator('input[type="file"]');
     const choose = page.getByRole("button", { name: "Choose PDF" });
     await expect(analyze).toBeDisabled();
@@ -106,6 +106,43 @@ function running(pagesDone: number, cachedPages: number[] = []) {
 
 const files = { name: "policy.pdf", mimeType: "application/pdf", buffer: Buffer.from("%PDF-test") };
 const empty = { runs: [], ocr: { live: "ready", cache: false } };
+const consentLabel = /^This PDF is synthetic or de-identified/;
+
+test("the saved OCR choice is checked by default and switching to fresh OCR requires separate consent", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 900 });
+  await page.route("**/api/session", route => route.fulfill({ json: { email: "reviewer@example.test" } }));
+  await page.route("**/api/cache/check?*", route => route.fulfill({ json: { cache: "hit", pagesTotal: 15, pagesCached: 15 } }));
+  const next = running(0);
+  await page.route("**/api/runs", route => route.request().method() === "POST"
+    ? route.fulfill({ json: { runId: id, mode: "live", cache: "miss", pagesToOcr: 15, run: next } })
+    : route.fulfill({ json: empty }));
+  await page.route(`**/api/runs/${id}`, route => route.fulfill({ json: { run: next } }));
+  await page.goto("/workspace");
+  await page.locator('input[type="file"]').setInputFiles(files);
+
+  const reuse = page.getByRole("checkbox", { name: "Reuse saved OCR when available" });
+  const consent = page.getByRole("checkbox", { name: consentLabel });
+  const analyze = page.getByRole("button", { name: "Analyze policy" });
+  await expect(reuse).toBeChecked();
+  await expect(reuse).toHaveAccessibleDescription(/Uncheck to read every page again/);
+  await expect(analyze).toBeEnabled();
+  await expect(consent).toHaveCount(0);
+  await page.getByRole("button", { name: "Remove", exact: true }).focus();
+  await page.keyboard.press("Tab");
+  await expect(reuse).toBeFocused();
+  await page.keyboard.press("Space");
+  await expect(reuse).not.toBeChecked();
+  await expect(consent).not.toBeChecked();
+  await expect(analyze).toBeDisabled();
+  await expect(page.getByText("Fresh OCR selected.", { exact: false })).toBeVisible();
+  await consent.check();
+  const requested = page.waitForRequest(request => new URL(request.url()).pathname === "/api/runs" && request.method() === "POST");
+  await analyze.click();
+  const payload = await (await requested).postData();
+  expect(payload).toMatch(/name="reuseSavedOcr"\r\n\r\nfalse/);
+  expect(payload).toMatch(/name="allowCloud"\r\n\r\ntrue/);
+  await expect(page.getByRole("progressbar", { name: "Policy analysis" })).toBeVisible();
+});
 
 test("older saved runs stay reachable when the loaded page has no matches", async ({ page }) => {
   const older = { ...saved, id: id.replace(/1$/, "2"), filename: "older-policy.pdf" };
@@ -154,7 +191,7 @@ for (const cache of ["miss", "partial"] as const) {
     await page.route(`**/api/runs/${id}`, route => route.fulfill({ json: { run: next } }));
     await page.goto("/workspace");
     await page.locator('input[type="file"]').setInputFiles(files);
-    await page.getByRole("checkbox").check();
+    await page.getByRole("checkbox", { name: consentLabel }).check();
     await page.getByRole("button", { name: "Analyze policy", exact: true }).click();
     const meter = page.getByRole("progressbar", { name: "Policy analysis" });
     const iris = page.locator(".reading-eye");
@@ -202,7 +239,8 @@ test("verified file hit hides consent and skips the stage and analyzing row", as
   await page.goto("/workspace");
   await page.locator('input[type="file"]').setInputFiles(files);
   await expect(page.getByText("Analyzed before. Result is instant, no external OCR needed.")).toBeVisible();
-  await expect(page.getByRole("checkbox")).toHaveCount(0);
+  await expect(page.getByRole("checkbox", { name: consentLabel })).toHaveCount(0);
+  await expect(page.getByRole("checkbox", { name: "Reuse saved OCR when available" })).toBeChecked();
   await page.evaluate(() => new MutationObserver(() => {
     if (document.querySelector(".reading-stage, .history-row .state.processing")) document.body.dataset.flashed = "true";
   }).observe(document.body, { subtree: true, childList: true }));

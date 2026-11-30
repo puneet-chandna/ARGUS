@@ -28,7 +28,7 @@ npm run build
 npm run start
 ```
 
-Open <http://localhost:3000>. Use `npm run dev` for development. Upload synthetic or de-identified PDFs and approve cloud OCR for each new document. A cache hit can reuse verified readings without a new cloud call.
+Open <http://localhost:3000>. Use `npm run dev` for development. Upload synthetic or de-identified PDFs. Keep **Reuse saved OCR when available** checked to use existing readings for the same PDF. Uncheck it and approve external OCR to read every page again. Apply `202611300001_ocr_cache_preference.sql` before deploying the cache choice so Argus can save it for resumed runs.
 
 ## Verify the source corpus and tests
 

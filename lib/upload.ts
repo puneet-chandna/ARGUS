@@ -45,7 +45,9 @@ export async function parseUpload(request: Request) {
     if (!filename?.toLowerCase().endsWith(".pdf")) throw new HttpError(415, "Choose a PDF file.");
     const bytes = Buffer.from(await pdf.arrayBuffer());
     if (bytes.subarray(0, 5).toString("ascii") !== "%PDF-") throw new HttpError(400, "Invalid PDF header.");
-    return { filename, bytes, allowCloud: form.get("allowCloud") === "true", digest: checksum(bytes) };
+    const reuse = form.get("reuseSavedOcr");
+    if (reuse !== null && reuse !== "true" && reuse !== "false") throw new HttpError(400, "Invalid saved OCR preference.");
+    return { filename, bytes, allowCloud: form.get("allowCloud") === "true", reuseSavedOcr: reuse !== "false", digest: checksum(bytes) };
   } finally {
     await reader.cancel().catch(() => {});
   }

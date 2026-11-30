@@ -3,7 +3,7 @@ import { inspectPdf, PdfError } from "../../../lib/ingestion/index.ts";
 import { liveOcrStatus } from "../../../lib/ingestion/providers.ts";
 import { present, runStore, type StoredRun } from "../../../lib/runs.ts";
 import { reviewer, serviceClient } from "../../../lib/supabase.ts";
-import { fakeSlow, lookupCache, startAnalysis } from "../../../lib/run-analysis.ts";
+import { fakeSlow, lookupCache, requireFreshOcrAvailability, startAnalysis } from "../../../lib/run-analysis.ts";
 import { parseUpload, requireConsent, uuid } from "../../../lib/upload.ts";
 
 export const GET = endpoint(async request => {
@@ -48,8 +48,9 @@ export const POST = endpoint(async (request) => {
     const queued = await store.upload(input, key, pages, prior.cache_result ?? "miss");
     return uploaded(await startAnalysis(store, queued, undefined, startedAt));
   }
-  const cached = await lookupCache(store, input.digest);
+  const cached = await lookupCache(store, input.digest, input.reuseSavedOcr);
   requireConsent(cached.check.cache, input.allowCloud);
+  if (!input.reuseSavedOcr) requireFreshOcrAvailability();
   const queued = await store.upload(input, key, cached.check.pagesTotal ?? pages, cached.check.cache);
   return uploaded(await startAnalysis(store, queued, cached, startedAt));
 });

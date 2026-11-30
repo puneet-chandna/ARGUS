@@ -54,7 +54,7 @@ async function signIn(page: Page, reviewer: Reviewer) {
 async function uploadPdf(page: Page, name: string, buffer: Buffer) {
   await page.locator('input[type="file"]').setInputFiles({ name, mimeType: "application/pdf", buffer });
   await expect(page.locator(".cache-chip-row .cache-chip")).toBeVisible();
-  const consent = page.getByRole("checkbox");
+  const consent = page.getByRole("checkbox", { name: /^This PDF is synthetic or de-identified/ });
   if (await consent.isVisible()) await consent.check();
   await page.getByRole("button", { name: "Analyze policy" }).click();
   await expect(page.getByRole("heading", { name, exact: true })).toBeVisible({ timeout: 15_000 });
@@ -104,7 +104,7 @@ test("failed uploads retain the selected PDF and consent so the reviewer can ret
   const bytes = syntheticPdf("Synthetic upload recovery policy");
   await picker.setInputFiles({ name: "recovery.pdf", mimeType: "application/pdf", buffer: bytes });
   await expect(page.locator(".cache-chip-row .cache-chip")).toBeVisible();
-  const consent = page.getByRole("checkbox");
+  const consent = page.getByRole("checkbox", { name: /^This PDF is synthetic or de-identified/ });
   await consent.check();
   await page.route("**/api/runs", route => route.request().method() === "POST"
     ? route.fulfill({ status: 503, json: { error: "Temporary upload failure" } }) : route.continue());

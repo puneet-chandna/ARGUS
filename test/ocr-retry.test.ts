@@ -4,7 +4,7 @@ import { EXTRACTION_VERSION } from "../lib/ingestion/providers.ts";
 import { decide, type Extraction, type PageRead } from "../lib/ingestion/index.ts";
 import { applyRating } from "../lib/report.ts";
 import { mergeOcrRetry } from "../lib/retry-ocr.ts";
-import { startAnalysis } from "../lib/run-analysis.ts";
+import { lookupCache, startAnalysis } from "../lib/run-analysis.ts";
 import { present, type runStore, type StoredRun } from "../lib/runs.ts";
 import { rebindExtraction, verifiedOcr } from "../lib/verified-ocr.ts";
 
@@ -40,6 +40,19 @@ test("an unavailable reader leaves the retry unclaimed", async () => {
   } finally {
     if (key !== undefined) process.env.NVIDIA_API_KEY = key;
   }
+});
+
+test("a resumed fresh run bypasses saved OCR and still requires consent", async () => {
+  const store = {
+    cachedOcr: () => assert.fail("A fresh run must not load verified OCR."),
+    reviewedOcr: () => assert.fail("A fresh run must not load reviewed OCR."),
+    claim: () => assert.fail("An unconsented run must not be claimed."),
+  } as unknown as ReturnType<typeof runStore>;
+  const checksum = "c".repeat(64);
+  const saved = await lookupCache(store, checksum, false);
+  assert.deepEqual(saved, { check: { cache: "miss", pagesTotal: null, pagesCached: 0 }, reusable: null, reviewed: null });
+  const run = { status: "queued", allow_cloud: false, reuse_saved_ocr: false, checksum } as StoredRun;
+  await assert.rejects(startAnalysis(store, run), { status: 422 });
 });
 
 test("retry keeps accepted readings and confirmations, surfaces conflicts, and never combines weak observations into acceptance", () => {

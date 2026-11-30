@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
-import { canonical, decide, extract, type PageRead } from "../lib/ingestion/index.ts";
+import { canonical, decide, extract, PdfError, type PageRead } from "../lib/ingestion/index.ts";
 import { grounded, type Candidate } from "../lib/ingestion/facts.ts";
 import { cacheKey, readLive } from "../lib/ingestion/providers.ts";
 import { syntheticPdf } from "./fixtures/pdf.ts";
@@ -44,6 +44,26 @@ test("later page disagreement preserves both citations and prevents acceptance",
   assert.deepEqual(decisions.engine_cc.evidence.map(({file, page}) => [file, page]), [
     ["source.pdf", 1], ["source.pdf", 1], ["source.pdf", 2],
   ]);
+});
+
+test("extraction runs one PDF renderer at a time without skipping queued pages", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "argus-render-test-"));
+  t.after(() => rm(directory, {recursive: true, force: true}));
+  const path = process.env.PATH;
+  // Fail a render if another child is already running, then delegate to Poppler.
+  await writeFile(join(directory, "pdftoppm"), `#!/bin/sh
+lock="\${0%/*}/running"
+mkdir "$lock" 2>/dev/null || exit 1
+trap 'rmdir "$lock"' EXIT
+sleep 0.1
+PATH="\${PATH#*:}" pdftoppm "$@"
+`, { mode: 0o700 });
+  process.env.PATH = `${directory}:${path}`;
+  t.after(() => { process.env.PATH = path; });
+  const completed: number[] = [];
+  await extract(syntheticPdf("First", "Second", "Third"), "concurrent.pdf", false, undefined,
+    async (_done, _total, event) => { completed.splice(0, completed.length, ...event.completedPages); });
+  assert.deepEqual(completed.sort((a, b) => a - b), [1, 2, 3]);
 });
 
 test("RTO location punctuation spacing does not trigger a false OCR conflict", () => {
@@ -191,6 +211,54 @@ test("a synthetic PDF uses its rendered image cache or fails closed with zero ne
   assert.equal(replay.fields.engine_cc.value, "998");
   assert.equal(replay.fields.engine_cc.evidence.length, 2);
   assert.deepEqual(replay.reader_failures, {});
+  const fresh = await extract(pdf, "unseen.pdf", false, undefined, undefined, undefined, undefined, undefined, false);
+  assert.equal(fresh.fields.engine_cc.value, null);
+  assert.equal(fresh.reader_failures[1].sarvam, "cloud_not_authorized");
+
+  const path = process.env.PATH;
+  // Render one page, then hold the next child while the remaining pages queue.
+  await writeFile(join(directory, "pdftoppm"), `#!/bin/sh
+marker="\${0%/*}/rendered"
+if [ -e "$marker" ]; then
+  exec sleep 10
+fi
+: > "$marker"
+PATH="\${PATH#*:}" exec pdftoppm "$@"
+`, { mode: 0o700 });
+  process.env.PATH = `${directory}:${path}`;
+  t.after(() => { process.env.PATH = path; });
+  const originalTimeout = AbortSignal.timeout;
+  const timeout = new AbortController();
+  const caller = new AbortController();
+  let activeDeadline = timeout.signal;
+  t.mock.method(AbortSignal, "timeout", (duration: number) =>
+    duration === 12 * 60_000 ? activeDeadline : originalTimeout(duration));
+  const multipage = syntheticPdf(transcript, transcript, transcript, transcript);
+  let completedPage: number | undefined;
+  const partial = await extract(multipage, "unseen.pdf", false, undefined, async (completed, _, event) => {
+    if (completed === 1) {
+      completedPage = event.completedPages[0];
+      timeout.abort(new DOMException("Extraction deadline", "TimeoutError"));
+    }
+  });
+  assert.ok(completedPage);
+  assert.equal(partial.fields.engine_cc.reason, "incomplete_independent_page_coverage");
+  assert.deepEqual(partial.fields.engine_cc.evidence.map(source => source.page), [completedPage, completedPage]);
+  const skipped = [1, 2, 3, 4].filter(page => page !== completedPage);
+  assert.deepEqual(partial.reader_failures, Object.fromEntries(skipped.map(page => [page,
+    { sarvam: "ocr_deadline", "nvidia-super-vl": "ocr_deadline" }])));
+
+  await rm(join(directory, "rendered"));
+  activeDeadline = new AbortController().signal;
+  const cancelled = new Error("Caller cancelled");
+  await assert.rejects(extract(multipage, "unseen.pdf", false, undefined, async completed => {
+    if (completed === 1) caller.abort(cancelled);
+  }, undefined, caller.signal), error => error === cancelled);
+
+  await writeFile(join(directory, "pdftoppm"), "#!/bin/sh\nexit 1\n");
+  t.mock.method(console, "warn", () => {});
+  await assert.rejects(extract(pdf, "unseen.pdf", false),
+    error => error instanceof PdfError && error.code === "pdf_render_failed");
   assert.equal(fetch.mock.callCount(), 0);
 });
 

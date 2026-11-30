@@ -45,12 +45,19 @@ const exec = promisify(execFile);
 async function poppler(command: "pdfinfo" | "pdftoppm", args: string[], signal?: AbortSignal) {
   try {
     const {stdout} = await exec(command, args, {
-      timeout: 20_000, maxBuffer: 16 * 1024 * 1024, encoding: "buffer", signal,
+      timeout: command === "pdftoppm" ? 60_000 : 20_000,
+      maxBuffer: 16 * 1024 * 1024, encoding: "buffer", signal,
       env: { PATH: process.env.PATH, LC_ALL: "C", HOME: process.env.HOME, NODE_ENV: process.env.NODE_ENV },
     });
     return stdout;
   } catch (error) {
-    const failure = error as NodeJS.ErrnoException & {stderr?: Buffer};
+    const failure = error as NodeJS.ErrnoException & {stderr?: Buffer; killed?: boolean; signal?: string};
+    if (failure.code === "ABORT_ERR") signal?.throwIfAborted();
+    if (command === "pdftoppm" && !signal?.aborted) {
+      console.warn("Argus PDF page renderer failed", {
+        page: Number(args[1]), code: failure.code, killed: failure.killed, signal: failure.signal,
+      });
+    }
     if (failure.code === "ENOENT") throw new PdfError("pdf_renderer_unavailable");
     if (command === "pdfinfo" && /incorrect password/i.test(failure.stderr?.toString() ?? "")) {
       throw new PdfError("encrypted_pdf");
@@ -113,6 +120,7 @@ export function extract(
   onSendToCloud?: (page: number) => void,
   signal?: AbortSignal,
   enrich?: (extraction: Extraction, context: RereadContext) => Promise<Extraction>,
+  reuseSavedOcr = true,
 ): Promise<Extraction> {
   return withPdf(pdf, async (file, count) => {
     const timeout = AbortSignal.timeout(12 * 60_000);
@@ -126,6 +134,11 @@ export function extract(
     const active = new Set<number>();
     let reportedPage: number | undefined;
     let reporting = Promise.resolve();
+    let rasterizing = Promise.resolve();
+    function markDeadline(page: number) {
+      failures[page] = { sarvam: "ocr_deadline", "nvidia-super-vl": "ocr_deadline" };
+    }
+
     function reportPage(done = false) {
       if (!progress) return Promise.resolve();
       const page = active.values().next().value as number | undefined;
@@ -153,7 +166,7 @@ export function extract(
       const attempts: Partial<Record<Reader, string>> = {};
       for (const reader of lane) {
         try {
-          const hit = await cached(reader, number, image);
+          const hit = reuseSavedOcr ? await cached(reader, number, image) : undefined;
           if (hit) {
             if (await usable(hit)) return hit;
             failure = "ocr_quote_unconfirmed";
@@ -204,13 +217,25 @@ export function extract(
     }
 
     async function readPages() {
-      // Limit raster memory and concurrent provider requests on small hosts.
+      // Share one renderer per PDF on CPU-limited hosts while keeping the OCR lanes concurrent.
       while (nextPage <= count && !deadline.aborted) {
         const number = nextPage++;
         active.add(number);
         await reportPage();
-        signal?.throwIfAborted();
-        const image = await renderPage(file, number, signal);
+        const render = rasterizing.then(() => {
+          deadline.throwIfAborted();
+          return renderPage(file, number, deadline);
+        });
+        rasterizing = render.then(() => {}, () => {});
+        let image: Buffer;
+        try {
+          image = await render;
+        } catch (error) {
+          if (!timeout.aborted || error !== timeout.reason) throw error;
+          markDeadline(number);
+          active.delete(number);
+          return;
+        }
         const independent = read(READER_LANES[1], number, image);
         const pageReads = await Promise.all([read(READER_LANES[0], number, image, independent), independent]);
         for (const reading of pageReads) if (reading) reads.push(reading);
@@ -226,9 +251,7 @@ export function extract(
     const failedWorker = workers.find(worker => worker.status === "rejected");
     if (failedWorker) throw failedWorker.reason;
     if (Object.keys(failedAttempts).length) console.warn("Argus OCR provider failures", failedAttempts);
-    for (let page = nextPage; page <= count; page++) {
-      failures[page] = {"sarvam": "ocr_deadline", "nvidia-super-vl": "ocr_deadline"};
-    }
+    for (let page = nextPage; page <= count; page++) markDeadline(page);
     const extraction: Extraction = {
       filename,
       checksum: createHash("sha256").update(pdf).digest("hex"),

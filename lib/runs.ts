@@ -19,6 +19,7 @@ export type StoredRun = {
   checksum: string;
   size_bytes: number;
   allow_cloud: boolean;
+  reuse_saved_ocr?: boolean;
   ocr_mode?: "external" | "local" | null;
   pdf_deleted_at?: string | null;
   pdf_cleanup_pending?: boolean;
@@ -39,7 +40,7 @@ export type StoredRun = {
 const TABLE = "argus_runs";
 const BUCKET = "argus-policy-pdfs";
 const summary = "id,filename,display_name,pinned,deleting_at,checksum,status,error,revision,created_at,lease_until,progress,analysis_mode,duration_ms,decision:result->>status";
-type UploadIdentity = { filename: string; digest: string; allowCloud: boolean };
+type UploadIdentity = { filename: string; digest: string; allowCloud: boolean; reuseSavedOcr?: boolean };
 export type HistoryCursor = { pinned: boolean; createdAt: string; id: string };
 
 export function canRetryOcr(run: StoredRun) {
@@ -126,7 +127,8 @@ export function runStore(client: SupabaseClient, owner: string) {
       }).maybeSingle<StoredRun>();
       if (error) throw error;
       if (!run) return null;
-      if (run.checksum !== input.digest || run.allow_cloud !== input.allowCloud || run.filename !== input.filename) {
+      if (run.checksum !== input.digest || run.allow_cloud !== input.allowCloud || run.filename !== input.filename ||
+          (run.reuse_saved_ocr ?? true) !== (input.reuseSavedOcr ?? true)) {
         throw new HttpError(409, "This upload key already belongs to a different request.");
       }
       if (run.deleting_at) throw new HttpError(409, "This run is being deleted.");
@@ -136,6 +138,7 @@ export function runStore(client: SupabaseClient, owner: string) {
       const entry = {
         owner_id: owner, upload_key: key, filename: input.filename, size_bytes: input.bytes.length,
         checksum: input.digest, allow_cloud: input.allowCloud, pages_total, cache_result,
+        ...(input.reuseSavedOcr === false && { reuse_saved_ocr: false }),
         analysis_mode: cache_result === "hit" ? "instant" : "live",
       };
       const insert = await client.from(TABLE).upsert(entry, {
