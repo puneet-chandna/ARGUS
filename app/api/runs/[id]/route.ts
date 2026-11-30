@@ -1,7 +1,7 @@
 import { after } from "next/server";
 import { endpoint, HttpError, json, readJson } from "../../../../lib/http.ts";
 import { storedPdfPages } from "../../../../lib/ingestion/index.ts";
-import { applyRating, clarifyBatch } from "../../../../lib/report.ts";
+import { applyRating, clarifyBatch, reviewRateCard, type Report } from "../../../../lib/report.ts";
 import { requiredReviewFields } from "../../../../lib/review-fields.ts";
 import { present, runStore } from "../../../../lib/runs.ts";
 import { reviewer, serviceClient } from "../../../../lib/supabase.ts";
@@ -78,19 +78,28 @@ export const PATCH = endpoint(async (request, route: Context) => {
     throw new HttpError(409, "The result changed. Reload it before confirming a value.");
   }
   if (run.deleting_at) throw new HttpError(410, "This run is being deleted.");
-  if (run.pdf_deleted_at || run.pdf_cleanup_pending) throw new HttpError(410, "The original PDF is unavailable after analysis.");
-  const preview = input.preview === true;
-  // Upload has already inspected these immutable bytes. Older runs may lack the count.
-  let pages = run.pages_total ?? 0;
-  if (!preview || !Number.isInteger(pages) || pages < 1 || pages > 60) {
-    const { pdf } = await store.pdf(id);
-    pages = await storedPdfPages(new Uint8Array(await pdf.arrayBuffer()));
-  }
-  const reviewed = clarifyBatch(run.result, input.confirmations, pages, preview, input.guided !== true);
-  const remaining = requiredReviewFields(reviewed);
-  if (preview) return json({ remaining });
-  if (input.guided === true && remaining.length) {
-    throw new HttpError(422, "Confirm the remaining policy details before recalculating.");
+  let reviewed: Report;
+  if (Object.hasOwn(input, "rateCardReview")) {
+    if (Object.hasOwn(input, "confirmations") || input.preview === true) {
+      throw new HttpError(400, "Save the rate-card decision separately from policy facts.");
+    }
+    if (run.pdf_cleanup_pending) throw new HttpError(409, "The original PDF is being removed. Reopen the run before confirming.");
+    reviewed = reviewRateCard(run.result, input.rateCardReview);
+  } else {
+    if (run.pdf_deleted_at || run.pdf_cleanup_pending) throw new HttpError(410, "The original PDF is unavailable after analysis.");
+    const preview = input.preview === true;
+    // Upload has already inspected these immutable bytes. Older runs may lack the count.
+    let pages = run.pages_total ?? 0;
+    if (!preview || !Number.isInteger(pages) || pages < 1 || pages > 60) {
+      const { pdf } = await store.pdf(id);
+      pages = await storedPdfPages(new Uint8Array(await pdf.arrayBuffer()));
+    }
+    reviewed = clarifyBatch(run.result, input.confirmations, pages, preview, input.guided !== true);
+    const remaining = requiredReviewFields(reviewed);
+    if (preview) return json({ remaining });
+    if (input.guided === true && remaining.length) {
+      throw new HttpError(422, "Confirm the remaining policy details before recalculating.");
+    }
   }
   const revised = await store.revise(run, reviewed);
   if (revised.pdf_cleanup_pending) after(() => store.cleanupOriginal(id).catch(() => {

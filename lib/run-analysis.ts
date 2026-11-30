@@ -155,7 +155,8 @@ export async function startAnalysis(store: Store, run: StoredRun, cached?: Cache
         await publish("resolving");
       }
       controller.signal.throwIfAborted();
-      result = applyRating(previous ? mergeOcrRetry(previous, extraction) : lookup.reviewed && lookup.reusable !== lookup.reviewed
+      result = applyRating(previous ? { ...mergeOcrRetry(previous, extraction), rate_card_review: previous.rate_card_review } :
+        lookup.reviewed && lookup.reusable !== lookup.reviewed
         ? reuseConfirmations(extraction, lookup.reviewed) : extraction);
     } catch (error) {
       if (controller.signal.aborted) return store.get(claim!.id);

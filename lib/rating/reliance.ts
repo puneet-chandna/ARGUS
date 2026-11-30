@@ -101,9 +101,15 @@ export function reliance(policy: Facts): Parts {
     if (kind !== "satp" && integer(policy.engine_cc) && Number(policy.engine_cc) < 1000) {
       cite("For an eligible policy, the below-1,000 cc footnote reduces OD by five percentage points.", GRID, "H3", ["engine_cc"]);
     }
-    return startDate ? stop("The January private-car old-business sheet does not establish a rate on the policy start date.",
-      GRID, "A1", "ambiguous", undefined, ["start_date"]) :
-      stop("Confirm the policy start date to check the dated Reliance workbook.", GRID, "A1", "ambiguous", ["start_date"]);
+    if (!startDate) {
+      return stop("Confirm the policy start date to check the dated Reliance workbook.", GRID, "A1", "ambiguous", ["start_date"]);
+    }
+    const dated = stop(`The Reliance sheet is dated January 2026. It does not establish a rate for the policy start date, ${startDate}.`,
+      GRID, "A1", "ambiguous", undefined, ["start_date"]);
+    const part = kind === "satp" ? "tp" : "od";
+    const coverage = kind === "satp" ? "stand-alone third-party" : "own-damage";
+    dated[part].next_step = `Ask Reliance for the private-car ${coverage} rate card in force on ${startDate}.`;
+    return dated;
   }
   cite("The policy starts in January 2026, the month named in the private-car old-business sheet.", GRID, "A1", ["start_date"]);
   if (kind === "satp") {

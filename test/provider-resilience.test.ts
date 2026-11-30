@@ -55,6 +55,53 @@ test("DeepSeek reads the original image through Sarvam with structured output an
   assert.notEqual(cacheKey("sarvam-deepseek", Buffer.from("image")), cacheKey("sarvam", Buffer.from("image")));
 });
 
+test("Sarvam retries a timed-out page once before falling back to an independent reader", async t => {
+  environment(t);
+  process.env.GEMINI_API_KEY = "test";
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  t.mock.method(AbortSignal, "timeout", (ms: number) => timeout(ms === 75_000 ? 20 : ms));
+  let timeoutsRemaining = 0, quoteOnly = false, sarvamCalls = 0, fallbackCalls = 0, mistralCalls = 0, quotaChecks = 0;
+  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    if (url.endsWith("/extract")) {
+      sarvamCalls++;
+      if (timeoutsRemaining > 0) {
+        timeoutsRemaining--;
+        const signal = init.signal!;
+        await new Promise((_, reject) => {
+          if (signal.aborted) reject(signal.reason);
+          else signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+        });
+      }
+      return Response.json({ job_id: "test-job", status: "completed" });
+    }
+    if (url.endsWith("/results")) return Response.json({ result: quoteOnly
+      ? { transcript: null, engine_cc: [{ value: "777", quote: "Engine capacity: 777 cc" }] }
+      : { transcript, engine_cc: [{ value: "998", quote: transcript }] } });
+    const body = JSON.parse(String(init.body));
+    if (url.includes("api.sarvam.ai/v2/")) { fallbackCalls++; return chat(body.model); }
+    if (body.model.startsWith("mistralai/")) { mistralCalls++; return Response.json({}, { status: 504 }); }
+    return chat(body.model);
+  });
+  const pdf = syntheticPdf(transcript);
+  for (const scenario of [
+    { timeouts: 1, quoteOnly: false, reader: "sarvam", attempts: 2 },
+    { timeouts: 2, quoteOnly: false, reader: "sarvam-deepseek", attempts: 2 },
+    { timeouts: 0, quoteOnly: true, reader: "sarvam-deepseek", attempts: 1 },
+  ]) {
+    timeoutsRemaining = scenario.timeouts;
+    quoteOnly = scenario.quoteOnly;
+    const before = sarvamCalls;
+    const result = await extract(pdf, "recovery.pdf", true, async () => { quotaChecks++; return false; });
+    assert.equal(sarvamCalls - before, scenario.attempts);
+    assert.deepEqual(result.reader_failures, {});
+    assert.equal(result.fields.engine_cc.value, "998");
+    assert.deepEqual(result.fields.engine_cc.evidence.map(source => source.reader).sort(), ["nvidia-super-vl", scenario.reader]);
+  }
+  assert.equal(quotaChecks, 2);
+  assert.equal(fallbackCalls, 2);
+  assert.equal(mistralCalls, 0);
+});
+
 test("an unavailable NVIDIA reader uses DeepSeek once, while healthy and unconsented paths make no fallback call", async t => {
   environment(t);
   const directory = await mkdtemp(join(tmpdir(), "argus-fallback-"));

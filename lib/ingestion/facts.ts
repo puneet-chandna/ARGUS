@@ -55,9 +55,10 @@ function digits(text: string) {
 
 function dateValue(raw: string) {
   let year: number, month: number, day: number;
-  const iso = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw);
-  const numeric = /^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/.exec(raw);
-  const named = /^(\d{1,2})[\s-]([a-z]{3,9})[\s-](\d{4})$/i.exec(raw);
+  const dateText = raw.replace(/\s+(?:[01]?\d|2[0-3])\s*:\s*[0-5]\d(?:\s+hrs?\.?)?$/i, "");
+  const iso = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateText);
+  const numeric = /^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/.exec(dateText);
+  const named = /^(\d{1,2})[\s-]([a-z]{3,9})(?:\s*,\s*|[\s-])(\d{4})$/i.exec(dateText);
   if (iso) {
     [year, month, day] = iso.slice(1).map(Number);
   } else if (numeric) {
@@ -228,7 +229,7 @@ const periodEndRow = /^\s*(?:\| )?to\b/;
 function coverageDate(field: Field, value: string, quote: string, underPeriod = false) {
   const expected = canonical(field, value);
   const text = digits(quote);
-  const dates = [...text.matchAll(/\b(?:\d{4}\s*-\s*\d{2}\s*-\s*\d{2}|\d{1,2}\s*[/-]\s*\d{1,2}\s*[/-]\s*\d{4}|\d{1,2}[\s-]+[a-z]{3,9}[\s-]+\d{4})\b/gi)];
+  const dates = [...text.matchAll(/\b(?:\d{4}\s*-\s*\d{2}\s*-\s*\d{2}|\d{1,2}\s*[/-]\s*\d{1,2}\s*[/-]\s*\d{4}|\d{1,2}[\s-]+[a-z]{3,9}(?:\s*,\s*|[\s-]+)\d{4})\b/gi)];
   const coverage = /\b(?:insurance|policy|cover|coverage|validity|valid)\b/i;
   const leadingPeriod = coverage.test(text.slice(0, dates[0]?.index ?? 0));
   return dates.some((date, index) => {

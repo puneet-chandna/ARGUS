@@ -1,6 +1,6 @@
 import data from "./cards.json" with { type: "json" };
 import { component, policyStartDate, rtoCode, tidy, validRto } from "./types.ts";
-import type { Facts, Parts, Source, Status } from "./types.ts";
+import type { Facts, Parts, RateCardQuestion, RateCardReview, Source, Status } from "./types.ts";
 
 const file = data.files["tata-aig"].split("/").at(-1)!;
 const effectiveDate = "2025-11-01";
@@ -12,6 +12,11 @@ type PayoutRow = [row: number, vehicleType: string, business: string, fuel: stri
 const rows = data.tata.rows as PayoutRow[];
 const types = new Set(rows.map(([, type]) => type));
 const source = (sheet: string, cells: string): Source => ({ file, sheet, cells });
+const delhiPrivateCarSeries: Source = {
+  file: "Delhi Transport Department · Vehicle Registration",
+  url: "https://transport.delhi.gov.in/transport/vehicle-registration",
+  row: "Private Vehicles, C series for private cars",
+};
 const registrationStates: Partial<Record<string, [string, number]>> = {
   AN: ["Andaman and Nicobar", 62], AP: ["Andhra Pradesh", 62], AR: ["Arunachal Pradesh", 62], AS: ["Assam", 62],
   BR: ["Bihar", 62], CG: ["Chhattisgarh", 62], CH: ["Chandigarh", 62], DD: ["Daman and Diu", 62],
@@ -105,12 +110,18 @@ const andhraStateOffices = new Map([
   ["AP04", ["Kadapa", "A8:C8"]],
 ]);
 
-export function tata(policy: Facts): Parts {
+export function tata(policy: Facts, rateCardReview?: RateCardReview): Parts {
   const trace: Parts["trace"] = [];
   const cite = (step: string, ...sources: Source[]) => trace.push({ step, sources });
   const standaloneTp = policy.policy_type === "satp";
+  const code = rtoCode(policy.rto);
+  // Delhi Transport lists C series for private cars in offices 01 to 14.
+  const delhiPrivateCar = /^DL(?:0?[1-9]|1[0-4])C$/.test(code);
+  const classFromRegistration = !policy.vehicle_class && delhiPrivateCar;
+  const privateCar = policy.vehicle_class === "private_car" || classFromRegistration;
+  let rateCardQuestion: RateCardQuestion | undefined;
   const finish = (status: Status, reason: string, review_fields?: readonly string[], rate: string | null = null): Parts => {
-    const packageTp = policy.vehicle_class === "private_car" && policy.policy_type === "comprehensive";
+    const packageTp = privateCar && policy.policy_type === "comprehensive";
     const tpReason = "The standard grid publishes package payouts on OD premium only; it supplies no package TP rate.";
     if (packageTp) cite(tpReason, source("General Guidelines", "C7"), source("Pvtcar", "F2"));
     return {
@@ -118,12 +129,29 @@ export function tata(policy: Facts): Parts {
       tp: policy.policy_type === "saod" ? component("inapplicable", "Stand-alone OD policy.") :
         packageTp ? component("unsupported", tpReason) : component(status, reason, standaloneTp ? rate : null),
       trace, ...(review_fields ? { review_fields } : {}),
+      ...(rateCardQuestion && { rate_card_question: rateCardQuestion }),
     };
   };
-  if (policy.vehicle_class !== "private_car") {
-    const reason = policy.vehicle_class ? "The supplied grid covers private cars." : "Confirm whether the policy is for a private car.";
+  if (!privateCar) {
+    const location = tidy(policy.rto_location);
+    const partialDelhiCode = /^DL(?:0?[1-9]|1[0-4])$/.test(code);
+    if (!policy.vehicle_class && (!code || partialDelhiCode) && (!location || location === "delhi")) {
+      const reason = "Verify the registration code from the policy. Include the vehicle-class letter if it is printed.";
+      trace.push({ step: reason, sources: [source("Pvtcar", "F1"),
+        ...(location === "delhi" || partialDelhiCode ? [delhiPrivateCarSeries] : [])],
+        policy_fields: ["rto", "rto_location"] });
+      const review = finish("ambiguous", reason, ["rto"]);
+      review[standaloneTp ? "tp" : "od"].alternative_review_field = "vehicle_class";
+      return review;
+    }
+    const reason = policy.vehicle_class ? "The supplied grid covers private cars." :
+      "The grid requires a private car. Verify the class on the policy schedule. Hatchback describes the body style.";
     trace.push({ step: reason, sources: [source("Pvtcar", "F1")], policy_fields: ["vehicle_class"] });
     return policy.vehicle_class ? finish("unsupported", reason) : finish("ambiguous", reason, ["vehicle_class"]);
+  }
+  if (classFromRegistration) {
+    trace.push({ step: `The Delhi Transport Department lists registration series ${code} for private cars.`,
+      sources: [delhiPrivateCarSeries], policy_fields: ["rto"] });
   }
   const startDate = policyStartDate(policy.start_date);
   const effectiveHeading = source("Pvtcar", "F1");
@@ -141,18 +169,21 @@ export function tata(policy: Facts): Parts {
     sources: [effectiveHeading], policy_fields: ["start_date"] });
   const fuel = tidy(policy.fuel);
   const business = policy.business_type === "new" ? "brand new" : policy.business_type;
-  if (!policy.rto_location?.trim()) {
+  const derivedLocation = !policy.rto_location?.trim() && delhiPrivateCar;
+  const registrationLocation = derivedLocation ? "Delhi" : policy.rto_location;
+  if (!registrationLocation?.trim()) {
     const reason = "Confirm the RTO location to select the Tata AIG payout cluster.";
     cite(reason, source("General Guidelines", "C10"), source("Pvtcar", "G5:BO5"));
     return finish("ambiguous", reason, ["rto_location"]);
   }
 
-  const location = tidy(policy.rto_location);
+  if (derivedLocation) trace.push({ step: `The verified registration series ${code} identifies Delhi.`,
+    sources: [delhiPrivateCarSeries, source("General Guidelines", "C10")], policy_fields: ["rto"] });
+  const location = tidy(registrationLocation);
   const payoutLocation = payoutAliases.get(location) ?? location;
   const clusters = data.tata.clusters.filter(([, label]) => tidy(label) === payoutLocation);
   const cluster = clusters.length === 1 ? clusters[0] : undefined;
   const jurisdiction = stateAliases.get(location) ?? location;
-  const code = rtoCode(policy.rto);
   const prefix = code.slice(0, 2);
   const statePrefix = prefix === "OD" ? "OR" : prefix === "TS" ? "TG" : prefix;
   const codeState = validRto(code) ? registrationStates[statePrefix] : undefined;
@@ -238,17 +269,31 @@ export function tata(policy: Facts): Parts {
     step: `The policy’s RTO location matches the ${label} payout column.`,
     sources: [source("General Guidelines", "C10"), source("Pvtcar", `${column}5`),
       ...(payoutLocation !== location ? locationSources : [])],
-    policy_fields: ["rto_location"],
+    policy_fields: [derivedLocation ? "rto" : "rto_location"],
   });
   if (updatedColumns.has(column)) {
     const edition = source("Pvtcar", `${column}1`);
     if (startDate.slice(0, 7) !== editionMonth) {
-      const reason = `The March 2026 workbook marks the ${label} column as Updated. Its effective period for the policy’s start month is undocumented in the supplied corpus.`;
-      trace.push({ step: reason, sources: [effectiveHeading, edition], policy_fields: ["start_date"] });
-      return finish("ambiguous", reason);
+      rateCardQuestion = { key: JSON.stringify([data.version, file, column, startDate, policy.policy_type]),
+        date: startDate, column: label, source: edition };
+      const review = rateCardReview?.key === rateCardQuestion.key ? rateCardReview : undefined;
+      const evidence = [effectiveHeading, edition, ...(review?.source ? [{ file: review.source }] : [])];
+      if (!review?.applies || !review.source) {
+        const reason = review?.applies === false
+          ? `The reviewer marked the March ${label} column inapplicable to ${startDate}. An updated rate card is needed.`
+          : `Tata AIG marked the ${label} column as updated in March 2026. The supplied workbook does not confirm that update applies to ${startDate}, the policy start date.`;
+        trace.push({ step: reason, sources: evidence, policy_fields: ["start_date"] });
+        const dated = finish("ambiguous", reason);
+        dated[standaloneTp ? "tp" : "od"].next_step =
+          `Ask Tata AIG which ${label} column applies on ${startDate} and request the applicable grid or written confirmation.`;
+        return dated;
+      }
+      trace.push({ step: `The reviewer confirmed that the March ${label} column applies on ${startDate}.`,
+        sources: evidence, policy_fields: ["start_date"] });
+    } else {
+      trace.push({ step: `The ${label} column is marked Updated in the March 2026 edition, which matches the policy’s start month.`,
+        sources: [effectiveHeading, edition], policy_fields: ["start_date"] });
     }
-    trace.push({ step: `The ${label} column is marked Updated in the March 2026 edition, which matches the policy’s start month.`,
-      sources: [effectiveHeading, edition], policy_fields: ["start_date"] });
   }
   const missing = [!fuel && "fuel", !business && "previous_insurer", !business && "business_type"]
     .filter((field): field is string => Boolean(field));

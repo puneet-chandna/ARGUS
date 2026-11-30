@@ -58,8 +58,10 @@ export async function targetedReread(extraction: Extraction, context: RereadCont
   // Quote-only observations can be grounded by an independent same-page transcript.
   const support = (reader: Reader) => target.requested.filter(field => observed[field].status !== "rejected" &&
     observed[field].evidence.some(source => source.reader === reader && canonical(field, source.raw) !== null)).length;
+  const failures = extraction.reader_failures[target.page];
   const reader = READER_LANES.flat().filter(reader => available(reader) && !context.haltedReaders.has(reader))
-    .sort((a, b) => support(a) - support(b) || Number(a === "gemini-flash") - Number(b === "gemini-flash"))[0];
+    .sort((a, b) => support(a) - support(b) || Number(Boolean(failures?.[a])) - Number(Boolean(failures?.[b])) ||
+      Number(a === "gemini-flash") - Number(b === "gemini-flash"))[0];
   if (!reader) return extraction;
   const attempt: NonNullable<Extraction["reread"]> = {
     page: target.page, fields: target.requested, reader, protocol: TARGETED_PROTOCOL, outcome: "failed",

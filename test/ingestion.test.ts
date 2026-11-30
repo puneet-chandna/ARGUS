@@ -149,6 +149,24 @@ test("normalizes unambiguous dates and exact amounts conservatively", () => {
   assert.equal(canonical("engine_cc", "1O00"), null);
 });
 
+test("independent coverage dates agree when one reader includes the printed time", () => {
+  const reads: PageRead[] = (["nvidia-super-vl", "sarvam"] as const).map((reader, index) => {
+    const start = index === 0 ? "29 Mar, 2026 00:01 hrs" : "29/03/2026";
+    const end = index === 0 ? "28 Mar, 2027 23:59" : "28/03/2027";
+    const transcript = `Period of Insurance\nFrom ${start}\nTo ${end}`;
+    return { reader, page: 1, model: "test", transcript, candidates: [
+      { field: "start_date", value: start, quote: `From ${start}`, box: null },
+      { field: "end_date", value: end, quote: `To ${end}`, box: null },
+    ] };
+  });
+  const result = decide("coverage.pdf", reads);
+  assert.equal(result.start_date.value, "2026-03-29");
+  assert.equal(result.end_date.value, "2027-03-28");
+  assert.equal(result.start_date.evidence.length, 2);
+  assert.equal(canonical("start_date", "03/04/2026 00:01 hrs"), null);
+  assert.equal(canonical("start_date", "29 Mar, 2026 25:01 hrs"), null);
+});
+
 test("wrong term, premium component and partial RTO cannot ground a candidate", () => {
   const valid = (field: Candidate["field"], value: string, quote: string) => grounded({field, value, quote, box: null}, quote);
   assert.equal(valid("current_ncb", "35%", "Previous NCB: 35%"), false);

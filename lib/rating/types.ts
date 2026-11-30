@@ -7,6 +7,8 @@ export type Component = {
   rate: string | null;
   status: Status | "inapplicable";
   reason: string;
+  next_step?: string;
+  alternative_review_field?: "vehicle_class";
 };
 export type GwpPreview = {
   amount: string;
@@ -15,7 +17,12 @@ export type GwpPreview = {
   sources: Source[];
   policy_fields: readonly string[];
 };
-export type Parts = { od: Component; tp: Component; trace: TraceStep[]; review_fields?: readonly string[]; gwp_preview?: GwpPreview };
+export type RateCardQuestion = { key: string; date: string; column: string; source: Source };
+export type RateCardReview = { key: string; applies: boolean; source?: string };
+export type Parts = {
+  od: Component; tp: Component; trace: TraceStep[]; review_fields?: readonly string[];
+  gwp_preview?: GwpPreview; rate_card_question?: RateCardQuestion;
+};
 export type Blocker = {
   component: "od" | "tp";
   kind: "policy_fact" | "external_fact" | "grid";

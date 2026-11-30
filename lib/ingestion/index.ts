@@ -109,6 +109,10 @@ export function previewPage(pdf: Uint8Array, page: number): Promise<Buffer | nul
 }
 
 const HALT = new Set(["http_400", "http_401", "http_402", "http_403", "http_404", "http_422", "http_429", "quota_budget_exhausted"]);
+const SARVAM_ACCOUNT_FAILURES = new Set(["http_401", "http_402", "http_403"]);
+const RETRYABLE_SARVAM_TIMEOUTS = new Set(["sarvam_job_timeout", "provider_timeout", "http_408", "http_504"]);
+const [sarvam, gemini, mistral] = READER_LANES[0];
+const primaryReaders = [sarvam, gemini, "sarvam-deepseek", mistral] as const;
 const errorCode = (error: unknown) => error instanceof ReaderError ? error.message : "reader_failed";
 
 export function extract(
@@ -154,7 +158,7 @@ export function extract(
     }
 
     async function read(
-      lane: typeof READER_LANES[number], number: number, image: Buffer, peer?: Promise<PageRead | undefined>,
+      lane: readonly [Reader, ...Reader[]], number: number, image: Buffer, peer?: Promise<PageRead | undefined>,
     ): Promise<PageRead | undefined> {
       async function usable(reading: PageRead) {
         if (!reading.quoteOnly) return true;
@@ -165,6 +169,8 @@ export function extract(
       let failure = "cloud_not_authorized";
       const attempts: Partial<Record<Reader, string>> = {};
       for (const reader of lane) {
+        // DeepSeek can fill either slot, but cannot be used twice on one page.
+        if (reader === "sarvam-deepseek" && peer && (await peer)?.reader !== "nvidia-super-vl") continue;
         try {
           const hit = reuseSavedOcr ? await cached(reader, number, image) : undefined;
           if (hit) {
@@ -185,32 +191,36 @@ export function extract(
           failure = "ocr_not_configured";
           continue;
         }
+        if (reader === "sarvam-deepseek" && SARVAM_ACCOUNT_FAILURES.has(halted.get("sarvam") ?? "")) continue;
         const priorFailure = halted.get(reader);
         if (priorFailure) {
           failure = priorFailure;
           attempts[reader] = failure;
           continue;
         }
-        try {
-          if (reader === "gemini-flash") {
-            if (!reserveGemini) throw new ReaderError("quota_not_configured");
-            const reserved = await reserveGemini(number).catch(() => {
-              throw new ReaderError("quota_not_configured");
-            });
-            if (!reserved) throw new ReaderError("quota_budget_exhausted");
+        for (let attempt = 0; attempt < 2; attempt++) {
+          try {
+            if (reader === "gemini-flash") {
+              if (!reserveGemini) throw new ReaderError("quota_not_configured");
+              const reserved = await reserveGemini(number).catch(() => {
+                throw new ReaderError("quota_not_configured");
+              });
+              if (!reserved) throw new ReaderError("quota_budget_exhausted");
+            }
             if (deadline.aborted) throw new ReaderError("ocr_deadline");
+            onSendToCloud?.(number);
+            const reading = await readLive(reader, number, image, deadline);
+            if (!await usable(reading)) throw new ReaderError("ocr_quote_unconfirmed");
+            return reading;
+          } catch (error) {
+            failure = errorCode(error);
+            if (reader === "sarvam" && failure === "ocr_deadline" && !deadline.aborted) failure = "sarvam_job_timeout";
+            attempts[reader] = failure;
+            const counts = failedAttempts[reader] ??= {};
+            counts[failure] = (counts[failure] ?? 0) + 1;
+            if (HALT.has(failure)) halted.set(reader, failure);
+            if (reader !== "sarvam" || deadline.aborted || halted.has(reader) || !RETRYABLE_SARVAM_TIMEOUTS.has(failure)) break;
           }
-          onSendToCloud?.(number);
-          const reading = await readLive(reader, number, image, deadline);
-          if (!await usable(reading)) throw new ReaderError("ocr_quote_unconfirmed");
-          return reading;
-        } catch (error) {
-          failure = errorCode(error);
-          if (reader === "sarvam" && failure === "ocr_deadline" && !deadline.aborted) failure = "sarvam_job_timeout";
-          attempts[reader] = failure;
-          const counts = failedAttempts[reader] ??= {};
-          counts[failure] = (counts[failure] ?? 0) + 1;
-          if (HALT.has(failure)) halted.set(reader, failure);
         }
       }
       Object.assign(failures[number] ??= {}, Object.keys(attempts).length ? attempts : { [lane[0]]: failure });
@@ -237,7 +247,7 @@ export function extract(
           return;
         }
         const independent = read(READER_LANES[1], number, image);
-        const pageReads = await Promise.all([read(READER_LANES[0], number, image, independent), independent]);
+        const pageReads = await Promise.all([read(primaryReaders, number, image, independent), independent]);
         for (const reading of pageReads) if (reading) reads.push(reading);
         active.delete(number);
         if (!deadline.aborted) {

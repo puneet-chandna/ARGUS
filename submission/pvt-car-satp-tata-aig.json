@@ -242,9 +242,10 @@
   },
   "tp": {
     "status": "ambiguous",
-    "reason": "Confirm whether the policy is for a private car.",
+    "reason": "Tata AIG marked the DELHI column as updated in March 2026. The supplied workbook does not confirm that update applies to 2026-04-01, the policy start date.",
     "rate": null,
-    "applicable": true
+    "applicable": true,
+    "next_step": "Ask Tata AIG which DELHI column applies on 2026-04-01 and request the applicable grid or written confirmation."
   },
   "trace": [
     {
@@ -441,7 +442,26 @@
       ]
     },
     {
-      "step": "Confirm whether the policy is for a private car.",
+      "step": "The Delhi Transport Department lists registration series DL9C for private cars.",
+      "sources": [
+        {
+          "file": "Delhi Transport Department · Vehicle Registration",
+          "url": "https://transport.delhi.gov.in/transport/vehicle-registration",
+          "row": "Private Vehicles, C series for private cars"
+        },
+        {
+          "file": "pvt-car-satp-tata-aig.pdf",
+          "page": 4,
+          "raw": "DL9C",
+          "method": "manual_source_verification"
+        }
+      ],
+      "policy_fields": [
+        "rto"
+      ]
+    },
+    {
+      "step": "The policy starts 2026-04-01, on or after the Tata AIG grid’s effective date.",
       "sources": [
         {
           "file": "Tata AIG Standard Grid_Communication_Mar'26_F_v2_0212.xlsx",
@@ -450,26 +470,102 @@
         },
         {
           "file": "pvt-car-satp-tata-aig.pdf",
-          "page": 4,
-          "raw": "HATCH BACK",
-          "method": "manual_source_verification",
-          "quote": "Body Type: HATCH BACK"
-        },
-        {
-          "file": "pvt-car-satp-tata-aig.pdf",
-          "page": 7,
-          "raw": "",
-          "method": "manual_source_verification",
-          "quote": "Limitations as to use: The Policy covers use of the vehicle for any purpose other than a) Hire or Reward"
+          "page": 1,
+          "raw": "2026-04-01",
+          "method": "manual_source_verification"
         }
       ],
       "policy_fields": [
-        "vehicle_class"
+        "start_date"
+      ]
+    },
+    {
+      "step": "The RTO code and policy location are consistent with Delhi.",
+      "policy_fields": [
+        "rto",
+        "rto_location"
+      ],
+      "sources": [
+        {
+          "file": "Appendices .pdf",
+          "url": "https://morth.gov.in/sites/default/files/Appendices%20.pdf",
+          "row": "Appendix XIII, Delhi (DL), printed page 62"
+        },
+        {
+          "file": "pvt-car-satp-tata-aig.pdf",
+          "page": 4,
+          "raw": "DL9C",
+          "method": "manual_source_verification"
+        },
+        {
+          "file": "pvt-car-satp-tata-aig.pdf",
+          "page": 4,
+          "raw": "Delhi",
+          "method": "manual_source_verification"
+        }
+      ]
+    },
+    {
+      "step": "The policy’s RTO location matches the DELHI payout column.",
+      "sources": [
+        {
+          "file": "Tata AIG Standard Grid_Communication_Mar'26_F_v2_0212.xlsx",
+          "sheet": "General Guidelines",
+          "cells": "C10"
+        },
+        {
+          "file": "Tata AIG Standard Grid_Communication_Mar'26_F_v2_0212.xlsx",
+          "sheet": "Pvtcar",
+          "cells": "V5"
+        },
+        {
+          "file": "pvt-car-satp-tata-aig.pdf",
+          "page": 4,
+          "raw": "Delhi",
+          "method": "manual_source_verification"
+        }
+      ],
+      "policy_fields": [
+        "rto_location"
+      ]
+    },
+    {
+      "step": "Tata AIG marked the DELHI column as updated in March 2026. The supplied workbook does not confirm that update applies to 2026-04-01, the policy start date.",
+      "sources": [
+        {
+          "file": "Tata AIG Standard Grid_Communication_Mar'26_F_v2_0212.xlsx",
+          "sheet": "Pvtcar",
+          "cells": "F1"
+        },
+        {
+          "file": "Tata AIG Standard Grid_Communication_Mar'26_F_v2_0212.xlsx",
+          "sheet": "Pvtcar",
+          "cells": "V1"
+        },
+        {
+          "file": "pvt-car-satp-tata-aig.pdf",
+          "page": 1,
+          "raw": "2026-04-01",
+          "method": "manual_source_verification"
+        }
+      ],
+      "policy_fields": [
+        "start_date"
       ]
     }
   ],
   "status": "ambiguous",
-  "rule_version": "ts1-217c1720abac1e2c-tata-rto-v8-evidence-v3",
+  "rule_version": "ts1-217c1720abac1e2c-tata-rto-v10-evidence-v3",
+  "rate_card_question": {
+    "key": "[\"ts1-217c1720abac1e2c\",\"Tata AIG Standard Grid_Communication_Mar'26_F_v2_0212.xlsx\",\"V\",\"2026-04-01\",\"satp\"]",
+    "date": "2026-04-01",
+    "column": "DELHI",
+    "source": {
+      "file": "Tata AIG Standard Grid_Communication_Mar'26_F_v2_0212.xlsx",
+      "sheet": "Pvtcar",
+      "cells": "V1"
+    }
+  },
   "business_type": "renewal",
   "confidence": {
     "level": "low",
@@ -479,7 +575,7 @@
   "blockers": [
     {
       "component": "tp",
-      "reason": "Confirm whether the policy is for a private car.",
+      "reason": "Tata AIG marked the DELHI column as updated in March 2026. The supplied workbook does not confirm that update applies to 2026-04-01, the policy start date.",
       "sources": [
         {
           "file": "Tata AIG Standard Grid_Communication_Mar'26_F_v2_0212.xlsx",
@@ -487,27 +583,13 @@
           "cells": "F1"
         },
         {
-          "file": "pvt-car-satp-tata-aig.pdf",
-          "page": 4,
-          "raw": "HATCH BACK",
-          "method": "manual_source_verification",
-          "quote": "Body Type: HATCH BACK"
-        },
-        {
-          "file": "pvt-car-satp-tata-aig.pdf",
-          "page": 7,
-          "raw": "",
-          "method": "manual_source_verification",
-          "quote": "Limitations as to use: The Policy covers use of the vehicle for any purpose other than a) Hire or Reward"
+          "file": "Tata AIG Standard Grid_Communication_Mar'26_F_v2_0212.xlsx",
+          "sheet": "Pvtcar",
+          "cells": "V1"
         }
       ],
-      "kind": "policy_fact",
-      "fields": [
-        "vehicle_class"
-      ]
+      "kind": "grid",
+      "fields": []
     }
-  ],
-  "review_fields": [
-    "vehicle_class"
   ]
 }

@@ -1,5 +1,9 @@
 import { expect } from "@playwright/test";
 import { test } from "./coverage";
+import hdfc from "../../submission/pvt-car-comprehensive-hdfc-ergo.json" with { type: "json" };
+import { rate } from "../../lib/rating/index.ts";
+import reliance from "../../submission/pvt-car-comprehensive-reliance.json" with { type: "json" };
+import tata from "../../submission/pvt-car-satp-tata-aig.json" with { type: "json" };
 
 const id = "00000000-0000-4000-8000-000000000001";
 const saved = {
@@ -107,6 +111,57 @@ function running(pagesDone: number, cachedPages: number[] = []) {
 const files = { name: "policy.pdf", mimeType: "application/pdf", buffer: Buffer.from("%PDF-test") };
 const empty = { runs: [], ocr: { live: "ready", cache: false } };
 const consentLabel = /^This PDF is synthetic or de-identified/;
+
+test("the HDFC result calls out missing brokerage GWP before the trace", async ({ page }) => {
+  const run = { ...saved, filename: hdfc.filename, decision: hdfc.status, result: hdfc };
+  await page.setViewportSize({ width: 390, height: 900 });
+  await page.route("**/api/session", route => route.fulfill({ json: { email: "reviewer@example.test" } }));
+  await page.route("**/api/runs", route => route.fulfill({ json: { ...empty, runs: [run] } }));
+  await page.route(`**/api/runs/${id}`, route => route.fulfill({ json: { run } }));
+  await page.goto(`/workspace#${id}`);
+
+  const review = page.getByRole("region", { name: "Brokerage GWP needed for own damage" });
+  await expect(review).toBeVisible();
+  await expect(review).toContainText("Get the eligible private-car GWP from the brokerage records");
+  await expect(review).toContainText("Include comprehensive and stand-alone own damage. Exclude stand-alone third party.");
+  await expect(review.getByRole("button", { name: "Add brokerage GWP" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Broker commission" })).toContainText("The package grid publishes an OD rate only.");
+});
+
+for (const [name, result, question, citation] of [
+  ["Reliance", reliance, /Ask Reliance for .* rate card in force on 2025-12-23/, /PRIVATE CAR COMP, SAOD & STP!A1/],
+  ["Tata AIG", tata, /Ask Tata AIG which DELHI column applies on 2026-04-01/, /Pvtcar!V1/],
+] as const) {
+  test(`${name} asks for the applicable rate card with the source evidence`, async ({ page }) => {
+    const run = { ...saved, filename: result.filename, decision: result.status, result };
+    await page.setViewportSize({ width: 390, height: 900 });
+    await page.route("**/api/session", route => route.fulfill({ json: { email: "reviewer@example.test" } }));
+    await page.route("**/api/runs", route => route.fulfill({ json: { ...empty, runs: [run] } }));
+    await page.route(`**/api/runs/${id}`, route => route.fulfill({ json: { run } }));
+    await page.goto(`/workspace#${id}`);
+
+    const evidence = page.getByRole("region", { name: "Rate card evidence needed" });
+    await expect(evidence).toBeVisible();
+    await expect(evidence).toContainText(question);
+    await expect(evidence.getByRole("button", { name: citation })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Verify policy details", exact: true })).toHaveCount(0);
+  });
+}
+
+test("a Tata reviewer can verify the printed vehicle class when registration is unavailable", async ({ page }) => {
+  const rated = rate({ insurer: "Tata AIG", policy_type: "Liability Only Policy", rto_location: "Delhi",
+    business_type: "renewal", fuel: "CNG", start_date: "2026-03-25" });
+  const run = { ...saved, filename: tata.filename, decision: rated.status, result: { ...tata, ...rated } };
+  await page.route("**/api/session", route => route.fulfill({ json: { email: "reviewer@example.test" } }));
+  await page.route("**/api/runs", route => route.fulfill({ json: { ...empty, runs: [run] } }));
+  await page.route(`**/api/runs/${id}`, route => route.fulfill({ json: { run } }));
+  await page.route(`**/api/runs/${id}/pages`, route => route.fulfill({ json: { pages: 12 } }));
+  await page.goto(`/workspace#${id}`);
+
+  await expect(page.getByRole("button", { name: "Verify registration code" })).toBeVisible();
+  await page.getByRole("button", { name: "Verify printed vehicle class" }).click();
+  await expect(page.getByRole("dialog").getByRole("heading", { name: "Vehicle class", exact: true })).toBeVisible();
+});
 
 test("the saved OCR choice is checked by default and switching to fresh OCR requires separate consent", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 900 });

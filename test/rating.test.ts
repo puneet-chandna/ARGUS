@@ -339,6 +339,8 @@ test("Reliance identifies the missing policy fact needed to continue the OD look
   }
   const outsidePeriod = rate({ ...reliance, start_date: "2025-12-23" });
   assert.equal(outsidePeriod.review_fields, undefined);
+  assert.match(outsidePeriod.od.next_step ?? "", /Reliance.*2025-12-23/);
+  assert.equal(outsidePeriod.tp.next_step, undefined);
 });
 
 test("Reliance distinguishes an unmapped fuel segment from an unread fuel field", () => {
@@ -369,7 +371,7 @@ test("Tata AIG uses the unique policy RTO location and rates only unanimous TP r
     assert.equal(unresolved.status, "ambiguous");
     assert.equal(unresolved.tp.rate, null);
   }
-  assert.deepEqual(rate({ ...facts, rto_location: "" }).review_fields, ["rto_location"]);
+  assert.equal(rate({ ...facts, rto_location: "" }).tp.rate, "38");
   assert.deepEqual(rate({ ...facts, fuel: "" }).review_fields, ["fuel"]);
   assert.equal(rate({ ...facts, fuel: "diesel" }).tp.rate, "19");
   assertSource(result, "Pvtcar", "G511:L511");
@@ -404,6 +406,36 @@ test("Tata AIG withholds TP when RTO jurisdiction contradicts the policy locatio
   }
   assert.equal(rate({ ...facts, rto: "DL9C", rto_location: "Delhi" }).tp.rate, "38");
   assert.equal(rate({ ...facts, rto: "HR26", rto_location: "Haryana" }).tp.rate, "0");
+});
+
+test("Tata uses a documented Delhi private-car registration series without assuming the workbook carries forward", () => {
+  const facts = {
+    insurer: "Tata AIG", business_type: "renewal", policy_type: "Liability Only Policy",
+    vehicle_class: "Hatch Back", rto_location: "Delhi", fuel: "CNG", start_date: "2026-04-01",
+  };
+  const needsRegistration = rate(facts);
+  assert.deepEqual(needsRegistration.review_fields, ["rto"]);
+  assert.equal(needsRegistration.tp.alternative_review_field, "vehicle_class");
+  assert.equal(rate({ ...facts, vehicle_class: "Private car", start_date: "2026-03-25" }).tp.rate, "38");
+  assert.deepEqual(rate({ ...facts, rto_location: "" }).review_fields, ["rto"]);
+  assert.deepEqual(rate({ ...facts, rto: "DL09" }).review_fields, ["rto"]);
+  const derived = rate({ ...facts, rto: "DL9C", rto_location: "" });
+  assert.equal(derived.review_fields, undefined);
+  assert.equal(derived.rate_card_question?.column, "DELHI");
+  assert.ok(derived.trace.some(step => step.step.includes("identifies Delhi") && step.policy_fields?.includes("rto")));
+  for (const rto of ["DL9C", "DL-09C", "DL14C"]) {
+    const result = rate({ ...facts, rto });
+    assert.deepEqual([result.tp.status, result.tp.rate, result.review_fields], ["ambiguous", null, undefined]);
+    assert.match(result.tp.next_step ?? "", /Tata AIG.*DELHI.*2026-04-01/);
+    assert.ok(result.trace.some(step => step.policy_fields?.includes("rto") && step.sources.some(source =>
+      source.url === "https://transport.delhi.gov.in/transport/vehicle-registration" && source.row?.includes("private cars"))));
+    assert.equal(rate({ ...facts, rto, start_date: "2026-03-25" }).tp.rate, "38");
+  }
+  for (const rto of ["DL09S", "DL99C", "HR26C"]) {
+    assert.deepEqual(rate({ ...facts, rto }).review_fields, ["vehicle_class"]);
+  }
+  assert.equal(rate({ ...facts, rto: "DL9C", vehicle_class: "Commercial taxi" }).tp.status, "unsupported");
+  assert.deepEqual(rate({ ...facts, rto: "DL9C", rto_location: "Haryana" }).review_fields, ["rto", "rto_location"]);
 });
 
 const tataPackage = {
@@ -640,9 +672,11 @@ test("All four fixture traces replay known source-reviewed facts against the ori
     }
     if (name === "pvt-car-satp-tata-aig") {
       const report = applyRating(fixture);
-      assert.deepEqual(result.review_fields, ["vehicle_class"]);
+      assert.equal(result.review_fields, undefined);
       assert.equal(report.fields.vehicle_class?.value, null);
-      assert.deepEqual(report.blockers[0].sources.filter(source => source.file === report.filename).map(source => source.page), [4, 7]);
+      const classification = report.trace.find(step => step.step.includes("lists registration series DL9C for private cars"));
+      assert.ok(classification?.sources.some(source => source.url === "https://transport.delhi.gov.in/transport/vehicle-registration"));
+      assert.ok(classification?.sources.some(source => source.file === report.filename && source.page === 4));
     }
   }
 });

@@ -361,7 +361,7 @@ export function runStore(client: SupabaseClient, owner: string) {
       return true;
     },
     async revise(current: StoredRun, result: Report) {
-      const deleteOriginal = await wantsOriginalDeleted(result);
+      const deleteOriginal = !current.pdf_deleted_at && await wantsOriginalDeleted(result);
       const { data, error } = await client.from(TABLE).update({
         result, revision: current.revision + 1, pdf_cleanup_pending: deleteOriginal,
       }).match({ ...owned(current.id), status: "complete", revision: current.revision }).is("deleting_at", null).select("*").maybeSingle<StoredRun>();

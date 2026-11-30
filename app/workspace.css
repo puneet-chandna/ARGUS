@@ -87,8 +87,18 @@
 }
 .run-review-prompt { display: grid; gap: 10px; }
 .run-review-prompt header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px 18px; }
+.run-review-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .run-review-prompt h2 { font-size: 1rem; }
 .run-review-prompt p { color: var(--ink); margin-top: 2px; }
+.run-review-prompt:is([data-brokerage], [data-rate-evidence]) h2 { font-size: 1.125rem; }
+.run-review-prompt:is([data-brokerage], [data-rate-evidence]) p { font-size: 1rem; }
+.run-rate-review { display: grid; justify-items: start; gap: 10px; padding-top: 12px; border-top: 1px solid var(--line); }
+.run-rate-review fieldset { display: grid; gap: 4px; width: 100%; min-inline-size: 0; margin: 0; padding: 0; border: 0; color: var(--ink); }
+.run-rate-review legend { margin-bottom: 4px; padding: 0; font-weight: 650; }
+.run-rate-review label { display: flex; align-items: center; gap: 8px; min-height: 44px; }
+.run-rate-review input[type="radio"] { inline-size: 18px; block-size: 18px; margin: 0; accent-color: var(--accent); }
+.run-rate-review .run-rate-source { display: grid; gap: 4px; width: min(100%, 28rem); margin-block: 4px; }
+.run-rate-source input { width: 100%; min-height: 44px; padding: 8px 10px; border: 1px solid var(--control-line); border-radius: 6px; background: var(--card); color: var(--ink); }
 .run-review-prompt ul { display: flex; flex-wrap: wrap; gap: 8px 12px; margin: 0; padding: 0; list-style: none; }
 .run-review-field { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 6px 9px; border: 1px solid var(--control-line); border-radius: 6px; background: var(--card); color: var(--ink); cursor: pointer; }
 .run-review-field:hover { border-color: var(--accent); }

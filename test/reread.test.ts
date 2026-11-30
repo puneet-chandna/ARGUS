@@ -83,6 +83,18 @@ test("an exhausted optional quota does not displace an equally independent NVIDI
   assert.deepEqual(s.count(), { calls: 1, reservations: 1 });
 });
 
+test("a targeted read prefers an equally independent reader that has not failed on the selected page", async () => {
+  const s = setup([reading("nvidia-super-vl", "1086"), reading("sarvam")]);
+  s.extraction.reader_failures[1] = { sarvam: "sarvam_job_timeout", "nvidia-mistral": "provider_timeout" };
+  const result = await targetedReread(s.extraction, s.context, { ...s.options,
+    available: reader => ["sarvam", "nvidia-super-vl", "sarvam-deepseek"].includes(reader),
+    read: async (reader, page) => ({ ...reading(reader, "1086"), page }),
+  });
+  assert.equal(result.reread?.reader, "sarvam-deepseek");
+  assert.equal(result.fields.engine_cc.reason, "incomplete_independent_page_coverage");
+  assert.ok(result.fields.engine_cc.evidence.some(source => source.reader === "sarvam-deepseek" && source.raw === "1086"));
+});
+
 test("quota denial before a send leaves the durable re-read allowance untouched", async () => {
   const s = setup();
   const result = await targetedReread(s.extraction, s.context, { ...s.options,

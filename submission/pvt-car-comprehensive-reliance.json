@@ -228,9 +228,10 @@
   "clarifications": [],
   "od": {
     "status": "ambiguous",
-    "reason": "The January private-car old-business sheet does not establish a rate on the policy start date.",
+    "reason": "The Reliance sheet is dated January 2026. It does not establish a rate for the policy start date, 2025-12-23.",
     "rate": null,
-    "applicable": true
+    "applicable": true,
+    "next_step": "Ask Reliance for the private-car own-damage rate card in force on 2025-12-23."
   },
   "tp": {
     "status": "unsupported",
@@ -547,7 +548,7 @@
       ]
     },
     {
-      "step": "The January private-car old-business sheet does not establish a rate on the policy start date.",
+      "step": "The Reliance sheet is dated January 2026. It does not establish a rate for the policy start date, 2025-12-23.",
       "sources": [
         {
           "file": "Reliance Broking Premier  FEB 26 Grid.xlsx",
@@ -567,7 +568,7 @@
     }
   ],
   "status": "ambiguous",
-  "rule_version": "ts1-217c1720abac1e2c-reliance-v5-evidence-v3",
+  "rule_version": "ts1-217c1720abac1e2c-reliance-v6-evidence-v3",
   "business_type": "renewal",
   "confidence": {
     "level": "low",
@@ -576,7 +577,7 @@
   "blockers": [
     {
       "component": "od",
-      "reason": "The January private-car old-business sheet does not establish a rate on the policy start date.",
+      "reason": "The Reliance sheet is dated January 2026. It does not establish a rate for the policy start date, 2025-12-23.",
       "sources": [
         {
           "file": "Reliance Broking Premier  FEB 26 Grid.xlsx",

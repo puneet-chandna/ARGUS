@@ -4,7 +4,7 @@ import { hdfc } from "./hdfc.ts";
 import { reliance } from "./reliance.ts";
 import { tata } from "./tata.ts";
 import { component, policyCoverage, policyStartDate, tidy, vehicleBodyStyle } from "./types.ts";
-import type { Blocker, Facts, Parts, RatingResult } from "./types.ts";
+import type { Blocker, Facts, Parts, RateCardReview, RatingResult } from "./types.ts";
 export type { Facts, RatingResult, Source, TraceStep } from "./types.ts";
 export const RATE_CARD_VERSION = data.version;
 
@@ -22,7 +22,7 @@ function insurerName(value = "") {
   return (Object.keys(aliases) as (keyof typeof aliases)[]).find(key => aliases[key].includes(name)) ?? name;
 }
 
-export function rate(facts: Facts, pendingDates: readonly string[] = []): RatingResult {
+export function rate(facts: Facts, pendingDates: readonly string[] = [], rateCardReview?: RateCardReview): RatingResult {
   const insurer = insurerName(facts.insurer);
   const previous = insurerName(facts.previous_insurer);
   const kind = policyCoverage(facts.policy_type);
@@ -45,10 +45,11 @@ export function rate(facts: Facts, pendingDates: readonly string[] = []): Rating
   const endDate = policyStartDate(policy.end_date);
   let parts: Parts;
   if (pendingDates.length || (startDate && endDate && startDate >= endDate)) {
-    const reason = pendingDates.length
-      ? "The extracted coverage period was invalid. Confirm both policy dates before selecting a rate."
-      : "The policy start date must be before its end date. Confirm both dates before selecting a rate.";
     const dates = pendingDates.length ? pendingDates : ["start_date", "end_date"];
+    const label = dates.length > 1 ? "start and end dates" : dates[0] === "start_date" ? "start date" : "end date";
+    const reason = pendingDates.length
+      ? `Confirm the printed coverage ${label} from the policy before selecting a rate card.`
+      : "The policy start date must be before its end date. Confirm both dates before selecting a rate.";
     parts = {
       od: component("ambiguous", reason, null, kind ? kind !== "satp" : null),
       tp: component("ambiguous", reason, null, kind ? kind !== "saod" : null),
@@ -65,7 +66,7 @@ export function rate(facts: Facts, pendingDates: readonly string[] = []): Rating
       review_fields: [...(!kind ? ["policy_type"] : []), ...(!insurer ? ["insurer"] : [])],
     };
   } else if (Object.hasOwn(engines, insurer)) {
-    parts = engines[insurer as keyof typeof engines](policy);
+    parts = engines[insurer as keyof typeof engines](policy, rateCardReview);
   } else {
     const reason = "The supplied corpus has no grid for the identified insurer.";
     parts = {
@@ -92,10 +93,10 @@ export function rate(facts: Facts, pendingDates: readonly string[] = []): Rating
     ];
   });
   return {
-    ...parts, blockers, status, rule_version: (insurer === "tata-aig" ? `${RATE_CARD_VERSION}-tata-rto-v8` :
+    ...parts, blockers, status, rule_version: (insurer === "tata-aig" ? `${RATE_CARD_VERSION}-tata-rto-v10` :
       insurer === "hdfc-ergo" ? `${RATE_CARD_VERSION}-hdfc-od-v7` :
       insurer === "godigit" ? `${RATE_CARD_VERSION}-digit-age-v5` :
-      insurer === "reliance-indusind" ? `${RATE_CARD_VERSION}-reliance-v5` : RATE_CARD_VERSION) + "-evidence-v3",
+      insurer === "reliance-indusind" ? `${RATE_CARD_VERSION}-reliance-v6` : RATE_CARD_VERSION) + "-evidence-v3",
     business_type: businessType || null,
     confidence: status === "ambiguous" ? { level: "low", reason: "At least one applicable rate is undetermined." } :
       { level: "high", reason: "The supplied source evidence establishes the rate or coverage decision." },

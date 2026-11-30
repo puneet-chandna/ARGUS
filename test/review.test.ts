@@ -1,9 +1,49 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { canonical, decide, type PageRead } from "../lib/ingestion/index.ts";
-import { applyRating, clarifyBatch, type Report } from "../lib/report.ts";
+import { applyRating, clarifyBatch, reviewRateCard, type Report } from "../lib/report.ts";
 import { confirmationError, conflictFields, requiredReviewFields, reviewFields } from "../lib/review-fields.ts";
 import { rebindExtraction } from "../lib/verified-ocr.ts";
+
+test("Tata uses the verified registration and requires dated, run-specific rate-card evidence", () => {
+  const sample: Report = JSON.parse(readFileSync(new URL("../submission/pvt-car-satp-tata-aig.json", import.meta.url), "utf8"));
+  const fields = { ...sample.fields };
+  const printedRegistration = fields.rto.value;
+  for (const name of ["rto", "rto_location"]) {
+    fields[name] = { ...fields[name], value: null, status: "needs_review", reason: "invalid_or_ungrounded" };
+  }
+  const initial = applyRating({ ...sample, fields });
+  assert.deepEqual(requiredReviewFields(initial), ["rto"]);
+  const reported = clarifyBatch(initial, [{ field: "rto", value: printedRegistration, page: 4 }], 12);
+  assert.deepEqual(requiredReviewFields(reported), []);
+  assert.equal(reported.fields.rto_location.value, null);
+  const location = reported.trace.find(step => step.step.includes("identifies Delhi"));
+  assert.ok(location?.sources.some(source => source.file === reported.filename && source.page === 4));
+  assert.equal(reported.tp.rate, null);
+  assert.match(reported.tp.reason, /does not confirm.*2026-04-01/);
+  const { key } = reported.rate_card_question!;
+  assert.throws(() => reviewRateCard(reported, { key, applies: true }), /Enter the source/);
+  const rejected = reviewRateCard(reported, { key, applies: false });
+  assert.equal(rejected.tp.rate, null);
+  assert.match(rejected.tp.reason, /updated rate card is needed/);
+  const source = "Test carrier confirmation for 2026-04-01";
+  const confirmed = reviewRateCard(rejected, { key, applies: true, source });
+  assert.deepEqual([confirmed.od.status, confirmed.tp.rate], ["inapplicable", "38"]);
+  assert.ok(confirmed.trace.some(step => step.step.includes("reviewer confirmed") && step.sources.some(item => item.file === source)));
+  assert.equal(applyRating(JSON.parse(JSON.stringify(confirmed))).tp.rate, "38");
+  const withoutFuel = applyRating({ ...confirmed, fields: { ...confirmed.fields,
+    fuel: { ...confirmed.fields.fuel, value: null },
+  } });
+  assert.equal(withoutFuel.tp.rate, null);
+  assert.ok(requiredReviewFields(withoutFuel).includes("fuel"));
+  const changed = applyRating({ ...confirmed, fields: { ...confirmed.fields,
+    start_date: { ...confirmed.fields.start_date, value: "2026-04-02" },
+  } });
+  assert.equal(changed.tp.rate, null);
+  assert.equal(changed.rate_card_review, undefined);
+  assert.throws(() => reviewRateCard(changed, { key, applies: true, source }), /question changed/);
+});
 
 test("component blockers drive review for policy facts and brokerage evidence", () => {
   const report = applyRating({ filename: "reliance.pdf", checksum: "e".repeat(64), extraction_version: "test",
@@ -360,15 +400,17 @@ test("missing OCR can be reviewed from the Tata schedule without inventing a rat
     { field: "insurer", value: "Tata AIG General Insurance Company Limited", page: 1 },
   ], 12);
   assert.equal(reviewed.status, "ambiguous");
-  assert.deepEqual(reviewed.review_fields, ["vehicle_class"]);
+  assert.deepEqual(reviewed.review_fields, ["rto"]);
   assert.equal(reviewed.od.applicable, false);
   assert.equal(reviewed.tp.rate, null);
-  assert.match(reviewed.tp.reason, /private car/);
+  assert.match(reviewed.tp.reason, /registration code from the policy/);
   assert.equal(reviewed.fields.rto.value, null);
-
+  const registered = clarify(reviewed, { field: "rto", value: "DL9C", page: 4 }, 12);
+  assert.deepEqual(registered.review_fields, ["start_date"]);
+  assert.equal(registered.fields.vehicle_class.value, null);
 });
 
-test("Tata asks for vehicle classification and leaves unrelated OCR disputes out of the decision", () => {
+test("Tata can verify Delhi private-car status from registration and leaves unrelated OCR disputes out", () => {
   const filename = "tata.pdf";
   const facts = {
     insurer: "Tata AIG", previous_insurer: "Tata AIG", policy_type: "Liability Only Policy",
@@ -383,13 +425,14 @@ test("Tata asks for vehicle classification and leaves unrelated OCR disputes out
       [field, { value, status: "accepted", reason: "independent_agreement", evidence: [] }])) },
   });
   assert.equal(report.status, "ambiguous");
-  assert.deepEqual(report.review_fields, ["vehicle_class"]);
-  assert.deepEqual(requiredReviewFields(report), ["vehicle_class"]);
+  assert.deepEqual(report.review_fields, ["rto"]);
+  assert.deepEqual(requiredReviewFields(report), ["rto"]);
   assert.equal(report.fields.vehicle_class.reason, "vehicle_body_style_only");
   assert.match(confirmationError("vehicle_class", "HATCH BACK") ?? "", /vehicle class/);
-  const reviewed = clarify(report, { field: "vehicle_class", value: "Private car", page: 4 }, 12);
+  const reviewed = clarify(report, { field: "rto", value: "DL9C", page: 4 }, 12);
   assert.equal(reviewed.status, "resolved");
   assert.equal(reviewed.tp.rate, "38");
+  assert.equal(reviewed.fields.vehicle_class.value, null);
   assert.deepEqual(requiredReviewFields(reviewed), []);
   assert.ok(reviewed.trace.some(step => step.sources.some(source => source.file === filename && source.page === 4)));
 });

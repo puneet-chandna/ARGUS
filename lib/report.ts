@@ -2,18 +2,19 @@ import { canonical, decide, type Extraction, type Confirmation, type Evidence, t
 import { FIELDS, grounded, hasLegacyCurrentRole } from "./ingestion/facts.ts";
 import { EXTRACTION_VERSION } from "./ingestion/providers.ts";
 import { rate, type RatingResult } from "./rating/index.ts";
-import { policyCoverage, vehicleBodyStyle } from "./rating/types.ts";
+import { policyCoverage, vehicleBodyStyle, type RateCardReview } from "./rating/types.ts";
 import { HttpError } from "./http.ts";
 import { confirmationError, conflictFields, previousPolicySource, requiredReviewFields, reviewFields } from "./review-fields.ts";
 
-export type Report = Extraction & RatingResult & { rating_trace_start?: number };
+type RatingInput = Extraction & { rate_card_review?: RateCardReview };
+export type Report = RatingInput & RatingResult & { rating_trace_start?: number };
 
 export function needsBrokerageGwp(fact?: FieldDecision) {
   return fact?.value != null && (fact.status !== "confirmed_by_reviewer" ||
     !fact.confirmation?.file.trim() || fact.confirmation.page !== undefined);
 }
 
-export function applyRating(extraction: Extraction): Report {
+export function applyRating(extraction: RatingInput): Report {
   const fields = { ...extraction.fields };
   const classification = fields.vehicle_class;
   if (classification?.value != null && vehicleBodyStyle(classification.value)) {
@@ -67,7 +68,9 @@ export function applyRating(extraction: Extraction): Report {
 
   const pendingDates = ["start_date", "end_date"].filter(name =>
     ["invalid_coverage_period", "ambiguous_date"].includes(fields[name]?.reason) && fields[name]?.status !== "confirmed_by_reviewer");
-  const rated = rate(facts, pendingDates);
+  const rated = rate(facts, pendingDates, extraction.rate_card_review);
+  const rateCardReview = extraction.rate_card_review?.key === rated.rate_card_question?.key
+    ? extraction.rate_card_review : undefined;
   const policySources = (name: string): (Evidence | Confirmation)[] => {
     const field = fields[name];
     if (!field?.confirmation) return field?.evidence ?? [];
@@ -91,7 +94,7 @@ export function applyRating(extraction: Extraction): Report {
   const reused = Object.keys(facts).filter(name => fields[name].confirmation?.basis === "previous_policy");
   const confidence = reused.length
     ? { level: "low" as const, reason: `${rated.confidence.reason} Current-policy ${reused.map(name => name.replaceAll("_", " ")).join(", ")} relies on reviewer-confirmed reuse of previous-policy evidence.` }
-    : Object.keys(facts).some(name => fields[name].status === "confirmed_by_reviewer")
+    : rateCardReview?.applies || Object.keys(facts).some(name => fields[name].status === "confirmed_by_reviewer")
     ? { ...rated.confidence, reason: `${rated.confidence.reason} Reviewer-confirmed evidence was used.` }
     : rated.confidence;
   const decisions = rated.trace.map(step => ({
@@ -105,7 +108,25 @@ export function applyRating(extraction: Extraction): Report {
     ...preview, sources: [...preview.sources, ...preview.policy_fields.flatMap(policySources)],
   };
   return { ...extraction, ...rated, blockers, fields, review_fields: rated.review_fields, gwp_preview, confidence,
+    rate_card_question: rated.rate_card_question, rate_card_review: rateCardReview,
     rating_trace_start: trace.length, trace: [...trace, ...decisions] };
+}
+
+export function reviewRateCard(report: Report, input: unknown): Report {
+  const current = applyRating(report);
+  const question = current.rate_card_question;
+  const { key, applies, source } = (input ?? {}) as Record<string, unknown>;
+  if (!question || key !== question.key) {
+    throw new HttpError(409, "The rate-card question changed. Reload the report before confirming.");
+  }
+  if (typeof applies !== "boolean") throw new HttpError(422, "Select whether the rate card applies.");
+  if ((applies || source !== undefined) &&
+    (typeof source !== "string" || !source.trim() || source.length > 220 || /\p{Cc}/u.test(source))) {
+    throw new HttpError(422, "Enter the source that supports your decision, up to 220 characters.");
+  }
+  return applyRating({ ...current, rate_card_review: {
+    key: question.key, applies, ...(typeof source === "string" && { source: source.trim() }),
+  } });
 }
 
 export function clarifyBatch(report: Report, inputs: unknown, pages: number, preview = false, partial = false): Report {

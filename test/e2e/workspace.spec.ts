@@ -189,17 +189,18 @@ test("data settings recover from load failure and require confirmation before de
   await expect(originals).toBeChecked();
 });
 
-test("the original Tata classification stays unresolved and its evidence and PDF reopen", async ({ page, reviewer }) => {
+test("Tata verifies registration once, saves dated rate-card decisions, and reopens the evidence and PDF", async ({ page, reviewer }) => {
   const name = "pvt-car-satp-tata-aig.pdf";
   const pdf = await readFile(new URL(`../../vaatun-starter-bundle/sample-policies/${name}`, import.meta.url));
   const fixture = JSON.parse(await readFile(new URL("../../submission/pvt-car-satp-tata-aig.json", import.meta.url), "utf8"));
   // Reuse the source-reviewed observations without inventing a printed vehicle class.
-  const insurer = fixture.fields.insurer;
+  const { rto, rto_location } = fixture.fields;
   const seeded = await reviewer.db.from("argus_ocr_cache").insert({
     owner_id: reviewer.id, checksum: checksum(pdf), profile: verifiedOcrProfile(), grounded_text: [],
     extraction: { filename: name, checksum: checksum(pdf), extraction_version: EXTRACTION_VERSION,
       reader_failures: {}, clarifications: [], fields: { ...fixture.fields,
-        insurer: { ...insurer, value: null, status: "needs_review", reason: "insufficient_agreement" },
+        rto: { ...rto, value: null, status: "needs_review", reason: "invalid_or_ungrounded" },
+        rto_location: { ...rto_location, value: null, status: "needs_review", reason: "invalid_or_ungrounded" },
       } },
   });
   expect(seeded.error).toBeNull();
@@ -207,24 +208,38 @@ test("the original Tata classification stays unresolved and its evidence and PDF
   await signIn(page, reviewer);
   await uploadPdf(page, name, pdf);
   const commission = page.getByRole("region", { name: "Broker commission" });
-  await page.getByRole("button", { name: "Insurer", exact: true }).click();
+  await page.getByRole("button", { name: "Verify registration code", exact: true }).click();
   const review = page.getByRole("dialog");
-  await expect(review.getByRole("img", { name: `Page 1 of ${name}`, exact: true })).toBeVisible();
-  await review.getByRole("textbox", { name: "Value from the policy" }).fill(insurer.value);
-  await review.getByRole("button", { name: "Confirm value" }).click();
-  await review.getByRole("button", { name: "Save confirmed details" }).click();
-  await expect(page.getByText("Confirmed details saved.")).toBeVisible();
-  await expect(commission).toContainText("Confirm whether the policy is for a private car");
+  await expect(review.getByRole("img", { name: `Page 4 of ${name}`, exact: true })).toBeVisible();
+  await review.getByRole("textbox", { name: "Value from the policy" }).fill(rto.value);
+  await review.getByRole("button", { name: "Update and recalculate" }).click();
+  await expect(page.getByText("Review saved. Commission recalculated.")).toBeVisible();
+  const evidence = page.getByRole("region", { name: "Rate card evidence needed" });
+  await expect(evidence).toContainText("Ask Tata AIG which DELHI column applies on 2026-04-01");
   await expect(commission).toContainText("Inapplicable");
   await expect(commission).toContainText("Undetermined");
-  await page.getByRole("button", { name: "Vehicle class", exact: true }).click();
-  await expect(review.getByRole("textbox", { name: "Value from the policy" })).toBeEmpty();
-  await expect(review.getByRole("img", { name: /Page 4 of pvt-car-satp-tata-aig.pdf/i })).toBeVisible();
-  await expect(review.getByRole("button", { name: /Use suggested value/ })).toHaveCount(0);
-  await expect(review.getByRole("button", { name: "Recalculate commission" })).toBeDisabled();
-  await review.getByRole("button", { name: "Back to report" }).click();
+  await expect(page.getByRole("button", { name: "Vehicle class", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("tabpanel", { name: "Decision trace" })).toContainText("registration series DL9C for private cars");
+  await expect(page.getByRole("tabpanel", { name: "Decision trace" })).toContainText("identifies Delhi");
   const pdfUrl = await page.getByRole("link", { name: "Open original PDF in a new tab" }).getAttribute("href");
   expect(pdfUrl).toMatch(/^\/api\/runs\/.+\/pdf$/);
+  await evidence.getByRole("radio", { name: "Yes, this rate card applies" }).check();
+  await expect(evidence.getByRole("button", { name: "Save and recalculate" })).toBeDisabled();
+  const source = "Test carrier confirmation, 2026-04-01";
+  await evidence.getByRole("textbox", { name: "Confirmation source" }).fill(source);
+  await evidence.getByRole("button", { name: "Save and recalculate" }).click();
+  await expect(commission).toContainText(/38(?:\.0)?%/);
+  await expect(commission).toContainText("Inapplicable");
+  await page.reload();
+  await expect(commission).toContainText(/38(?:\.0)?%/);
+  await expect(commission).toContainText("Inapplicable");
+  await expect(page.getByRole("tabpanel", { name: "Decision trace" })).toContainText(source);
+  const applicability = page.getByRole("region", { name: "Rate card applicability" });
+  await expect(applicability.getByRole("radio", { name: "Yes, this rate card applies" })).toBeChecked();
+  await applicability.getByRole("radio", { name: "No, a different rate card is needed" }).check();
+  await applicability.getByRole("button", { name: "Save and recalculate" }).click();
+  await expect(commission).toContainText("Undetermined");
+  await expect(evidence).toContainText("An updated rate card is needed.");
   await page.getByRole("button", { name: "Sign out" }).click();
   await expect(page.getByRole("heading", { name: "Sign in to Argus" })).toBeVisible();
   expect((await page.request.get(pdfUrl!)).status()).toBe(401);
@@ -232,7 +247,8 @@ test("the original Tata classification stays unresolved and its evidence and PDF
   await page.locator(".history-item").filter({ hasText: name }).click();
   await page.reload();
   await expect(commission).toContainText("Undetermined");
-  await expect(page.getByRole("button", { name: "Vehicle class", exact: true })).toBeVisible();
+  await expect(evidence).toBeVisible();
+  await expect(evidence.getByRole("radio", { name: "No, a different rate card is needed" })).toBeChecked();
   await page.getByRole("button", { name: "Export run", exact: true }).click();
   await expect(page.getByRole("link", { name: "Download JSON" })).toBeVisible();
   const activity = await page.request.get("/api/profile?view=activity").then(response => response.json());
@@ -241,8 +257,8 @@ test("the original Tata classification stays unresolved and its evidence and PDF
   expect(original.status()).toBe(200);
   expect(checksum(await original.body())).toBe(checksum(pdf));
   const saved = await page.request.get(pdfUrl!.replace(/\/pdf$/, "")).then(response => response.json());
-  expect(saved.run.result.fields.insurer).toMatchObject({
-    status: "confirmed_by_reviewer", confirmation: { file: name, page: 1 }, evidence: insurer.evidence,
+  expect(saved.run.result.fields.rto).toMatchObject({
+    status: "confirmed_by_reviewer", confirmation: { file: name, page: 4 }, evidence: rto.evidence,
   });
   expect(saved.run.result.fields.vehicle_class.value).toBeNull();
   expect(saved.run.result.fields.vehicle_class.evidence.map((source: { page: number }) => source.page)).toEqual(expect.arrayContaining([4, 7]));
@@ -253,7 +269,7 @@ test("the original Tata classification stays unresolved and its evidence and PDF
   const update = await reviewer.db.from("argus_runs").update({ result: legacy }).eq("id", saved.run.id);
   expect(update.error).toBeNull();
   await page.reload();
-  await expect(commission).toContainText("Confirm whether the policy is for a private car");
+  await expect(evidence).toBeVisible();
   const stored = await reviewer.db.from("argus_runs").select("result,revision").eq("id", saved.run.id).single();
   expect(stored.error).toBeNull();
   expect(stored.data?.result.tp.rate).toBeNull();
@@ -262,16 +278,16 @@ test("the original Tata classification stays unresolved and its evidence and PDF
   expect(stored.data?.revision).toBe(saved.run.revision + 1);
 });
 
-test("a source-backed Tata Type-invariant package shows OD and its separate TP gap in the browser", async ({ page, reviewer }) => {
+test("confirming a Tata package rate card recalculates OD and shows the separate TP gap", async ({ page, reviewer }) => {
   const name = "tata-package-invariant.pdf";
   const inputs: PageRead["candidates"] = [
     { field: "insurer", value: "Tata AIG General Insurance Company Limited", quote: "Tata AIG General Insurance Company Limited", box: null },
     { field: "policy_type", value: "Private Car Package Policy", quote: "Private Car Package Policy", box: null },
-    { field: "rto", value: "AP02", quote: "RTO: AP02", box: null },
-    { field: "rto_location", value: "Andhra Pradesh", quote: "RTO Location: Andhra Pradesh", box: null },
+    { field: "rto", value: "GA01", quote: "RTO: GA01", box: null },
+    { field: "rto_location", value: "Goa", quote: "RTO Location: Goa", box: null },
     { field: "fuel", value: "Diesel", quote: "Fuel Type: Diesel", box: null },
     { field: "business_type", value: "New", quote: "Business Type: New", box: null },
-    { field: "start_date", value: "2026-03-25", quote: "Policy Start Date: 2026-03-25", box: null },
+    { field: "start_date", value: "2026-04-01", quote: "Policy Start Date: 2026-04-01", box: null },
   ];
   const bytes = syntheticPdf(...inputs.map(input => input.quote));
   const readings: PageRead[] = inputs.flatMap((candidate, index) => (["sarvam", "nvidia-super-vl"] as const).map(reader => ({
@@ -285,18 +301,25 @@ test("a source-backed Tata Type-invariant package shows OD and its separate TP g
   await signIn(page, reviewer);
   await uploadPdf(page, name, bytes);
   const commission = page.getByRole("region", { name: "Broker commission" });
-  await expect(commission).toContainText("18.0%");
+  await expect(commission).toContainText("Undetermined");
+  const evidence = page.getByRole("region", { name: "Rate card evidence needed" });
+  await evidence.getByRole("radio", { name: "Yes, this rate card applies" }).check();
+  await evidence.getByRole("textbox", { name: "Confirmation source" }).fill("Test Goa carrier confirmation, 2026-04-01");
+  await evidence.getByRole("button", { name: "Save and recalculate" }).click();
+  await expect(commission).toContainText(/25(?:\.0)?%/);
   await expect(commission).toContainText("Unsupported");
   await expect(commission).toContainText("base on OD premium");
   await page.getByRole("button", { name: "View decision evidence", exact: true }).click();
-  await expect(page.getByText("Pvtcar!N6, N14, N22, N30, N38, N46, N54", { exact: true })).toBeVisible();
+  await expect(page.getByRole("tabpanel", { name: "Decision trace" })
+    .getByText("Pvtcar!W6, W14, W22, W30, W38, W46, W54", { exact: true })).toBeVisible();
   const id = new URL(page.url()).hash.slice(1);
   const result = (await runStore(reviewer.db, reviewer.id).get(id)).result!;
-  expect(result.od).toMatchObject({ status: "resolved", rate: "18", applicable: true });
+  expect(result.od).toMatchObject({ status: "resolved", rate: "25", applicable: true });
   expect(result.tp).toMatchObject({ status: "unsupported", rate: null, applicable: true });
   expect(result.review_fields).toBeUndefined();
   await page.reload();
-  await expect(commission).toContainText("18.0%");
+  await expect(commission).toContainText(/25(?:\.0)?%/);
+  await expect(commission).toContainText("Unsupported");
   expect(await page.request.get(`/api/runs/${id}/pdf`).then(response => response.body())).toEqual(bytes);
 });
 
@@ -351,7 +374,7 @@ test("an unseen HDFC package saves its confirmed title before eligible GWP is av
     await route.abort();
   }, { times: 1 });
   try {
-    await dialog.getByRole("button", { name: "Confirm value" }).click();
+    await dialog.getByRole("button", { name: "Update and recalculate" }).click();
     await intercepted.promise;
     await expect(dialog.getByRole("status")).toContainText("Checking what’s still needed");
     await expect(dialog.getByRole("button", { name: "Recalculate commission" })).toBeDisabled();
@@ -375,7 +398,7 @@ test("an unseen HDFC package saves its confirmed title before eligible GWP is av
       policy_type: { status: "confirmed_by_reviewer", confirmation: { file: name, page: 2 } },
     },
   });
-  await expect(page.getByRole("region", { name: "One policy detail to review" })).toContainText("Eligible private-car GWP");
+  await expect(page.getByRole("region", { name: "Brokerage GWP needed for own damage" })).toContainText("Eligible private-car GWP");
   await page.getByRole("button", { name: "Eligible private-car GWP", exact: true }).click();
   const note = dialog.getByRole("complementary", { name: "Conditional OD estimate" });
   await expect(note).toContainText("₹75,000");
@@ -384,10 +407,9 @@ test("an unseen HDFC package saves its confirmed title before eligible GWP is av
   await expect(note).toContainText("OD stays undetermined");
   await expect(dialog.getByRole("textbox", { name: "Eligible GWP in rupees" })).toHaveValue("");
   await dialog.getByRole("textbox", { name: "Eligible GWP in rupees" }).fill("25000");
-  await expect(dialog.getByRole("button", { name: "Confirm value" })).toBeDisabled();
+  await expect(dialog.getByRole("button", { name: "Update and recalculate" })).toBeDisabled();
   await dialog.getByRole("textbox", { name: "GWP source" }).fill("March private-car GWP ledger");
-  await dialog.getByRole("button", { name: "Confirm value" }).click();
-  await dialog.getByRole("button", { name: "Recalculate commission" }).click();
+  await dialog.getByRole("button", { name: "Update and recalculate" }).click();
   await expect(commission).toContainText("19.5%");
   await expect(commission).toContainText("Unsupported");
   await page.getByRole("tab", { name: /Policy facts/ }).click();
@@ -451,7 +473,7 @@ test("the reviewer resolves an unseen policy conflict from the PDF and keeps the
   const dialog = page.getByRole("dialog");
   await expect(dialog.getByRole("img", { name: `Page 4 of ${name}`, exact: true })).toBeVisible();
   await dialog.getByRole("textbox", { name: "Value from the policy" }).fill("UP78");
-  await dialog.getByRole("button", { name: "Confirm value" }).click();
+  await dialog.getByRole("button", { name: "Update and recalculate" }).click();
   await dialog.getByRole("button", { name: "Save confirmed details" }).click();
   await expect(page.getByText("Confirmed details saved.")).toBeVisible();
   const partial = await runStore(reviewer.db, reviewer.id).get(data!.id);
@@ -469,9 +491,7 @@ test("the reviewer resolves an unseen policy conflict from the PDF and keeps the
   await expect(dialog.getByRole("heading", { name: "Reading 2" })).toBeVisible();
   await dialog.getByRole("button", { name: "Use reading 2" }).click();
   await expect(dialog.getByRole("textbox", { name: "Value from the policy" })).toHaveValue("998");
-  await dialog.getByRole("button", { name: "Confirm value" }).click();
-  await expect(dialog.getByRole("button", { name: "Recalculate commission" })).toBeEnabled();
-  await dialog.getByRole("button", { name: "Recalculate commission" }).click();
+  await dialog.getByRole("button", { name: "Update and recalculate" }).click();
   await expect(page.getByText("Review saved. Commission recalculated.")).toBeVisible();
   await expect(page.getByRole("region", { name: "Broker commission" })).toContainText(/15(?:\.0)?%/);
 
@@ -479,8 +499,8 @@ test("the reviewer resolves an unseen policy conflict from the PDF and keeps the
   await page.getByRole("tab", { name: /Policy facts/ }).click();
   const facts = page.getByRole("tabpanel", { name: /Policy facts/ });
   await expect(facts.getByText("998", { exact: true })).toBeVisible();
-  await expect(facts.getByText("Reviewer confirmed on Policy page 1", { exact: true })).toBeVisible();
-  await expect(facts.getByText("Reviewer confirmed on Policy page 4", { exact: true })).toBeVisible();
+  await expect(facts.getByText(`Reviewer confirmed on ${name} · Page 1`, { exact: true })).toBeVisible();
+  await expect(facts.getByText(`Reviewer confirmed on ${name} · Page 4`, { exact: true })).toBeVisible();
   expect((await page.request.get(pdfUrl)).status()).toBe(410);
   await expect.poll(async () => {
     const { data, error } = await reviewer.db.from("argus_runs").select("pdf_deleted_at").eq("owner_id", reviewer.id).single();
@@ -508,8 +528,6 @@ test("guided review accepts the business-type alternative without requiring an a
   await dialog.getByLabel("Field to review").selectOption("business_type");
   await dialog.getByRole("textbox", { name: "Value from the policy" }).fill("Rollover");
   await dialog.getByRole("button", { name: "Confirm value" }).click();
-  await expect(dialog.getByRole("button", { name: "Recalculate commission" })).toBeEnabled();
-  await dialog.getByRole("button", { name: "Recalculate commission" }).click();
   await expect(page.getByText("Review saved. Commission recalculated.")).toBeVisible();
   await expect(page.getByRole("region", { name: "Broker commission" })).toContainText(/17\.5%/);
 });
@@ -730,8 +748,7 @@ test("a reviewer explicitly reuses previous fuel for the current policy with its
   await dialog.getByRole("button", { name: "Use previous-policy value · Petrol", exact: true }).click();
   await expect(dialog.getByRole("textbox", { name: "Value from the policy", exact: true })).toHaveValue("Petrol");
   await expect(page.getByRole("region", { name: "Broker commission" })).toContainText("Undetermined");
-  await dialog.getByRole("button", { name: "Confirm value", exact: true }).click();
-  await dialog.getByRole("button", { name: "Recalculate commission", exact: true }).click();
+  await dialog.getByRole("button", { name: "Update and recalculate", exact: true }).click();
   await expect(page.getByRole("region", { name: "Broker commission" })).toContainText("29.5%");
   const id = new URL(page.url()).hash.slice(1);
   const saved = await runStore(reviewer.db, reviewer.id).get(id);

@@ -109,7 +109,7 @@ These four traces replay source-reviewed facts from the supplied policies throug
 | HDFC ERGO, comprehensive | Needs review. Zone 2 OD needs eligible GWP. Package TP is unsupported. | [JSON](submission/pvt-car-comprehensive-hdfc-ergo.json) |
 | Go Digit, stand-alone TP | Resolved. TP 29.5%. | [JSON](submission/pvt-car-satp-go-digit.json) |
 | Reliance, comprehensive | Needs review. The workbook does not establish OD applicability on the policy start date. Package TP is unsupported. | [JSON](submission/pvt-car-comprehensive-reliance.json) |
-| Tata AIG, stand-alone TP | Needs review. The printed body type does not establish private-car classification. | [JSON](submission/pvt-car-satp-tata-aig.json) |
+| Tata AIG, stand-alone TP | Needs review. The Delhi registration identifies a private car. The workbook does not confirm that March's updated Delhi column applies to the April start date. | [JSON](submission/pvt-car-satp-tata-aig.json) |
 
 The live checks verified saved results and original PDF bytes across refresh, a new browser context, sign-out/sign-in and a local production-server restart. See the [verification snapshot](docs/development.md#verification-snapshot-20-november-2026) for test results, coverage and remaining hosted acceptance checks.
 

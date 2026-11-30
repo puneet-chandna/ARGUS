@@ -9,7 +9,7 @@ import { CitationChip } from "./citation-chip";
 import { readerNotice } from "./ocr";
 import { confirmationError, conflictFields, previousPolicySource, requiredReviewFields } from "../lib/review-fields";
 import type { RunProgress } from "../lib/progress";
-import type { GwpPreview } from "../lib/rating/types";
+import type { Blocker, GwpPreview, RateCardQuestion, RateCardReview } from "../lib/rating/types";
 import "./workspace.css";
 
 export type Source = {
@@ -36,15 +36,21 @@ type Fact = {
 };
 
 type Decision = "resolved" | "ambiguous" | "unsupported";
-type Rate = { applicable: boolean | null; rate: string | number | null; status: string; reason: string };
+type Rate = {
+  applicable: boolean | null; rate: string | number | null; status: string; reason: string;
+  next_step?: string; alternative_review_field?: "vehicle_class";
+};
 type Report = {
   status: Decision;
   confidence: { level: string; reason: string };
   od: Rate;
   tp: Rate;
   fields: Record<string, Fact>;
+  blockers?: Blocker[];
   review_fields?: readonly string[];
   gwp_preview?: GwpPreview;
+  rate_card_question?: RateCardQuestion;
+  rate_card_review?: RateCardReview;
   trace: { step: string; sources: Source[] }[];
   rating_trace_start?: number;
   rule_version?: string;
@@ -75,7 +81,8 @@ export type Run = {
 };
 
 type Clarification = { field: string; value: string; page?: number; source?: string; basis?: "previous_policy" };
-export type ReviewSubmission = { confirmations: Clarification[]; revision: number; guided?: true };
+type PolicyReviewSubmission = { confirmations: Clarification[]; revision: number; guided?: true };
+export type ReviewSubmission = PolicyReviewSubmission | { rateCardReview: RateCardReview; revision: number };
 
 const labels = {
   deleting: "Deletion pending",
@@ -214,7 +221,7 @@ function GwpNote({ preview, pdf }: { preview: GwpPreview; pdf: string }) {
   </aside>;
 }
 
-function ConfirmField({ field, fact, page, openPage, pages, draft, conflicting, working, advanced, onConfirm, gwpPreview, pdf }: {
+function ConfirmField({ field, fact, page, openPage, pages, draft, conflicting, working, advanced, finalField, onConfirm, gwpPreview, pdf }: {
   field: string;
   fact?: Fact;
   page: number;
@@ -224,6 +231,7 @@ function ConfirmField({ field, fact, page, openPage, pages, draft, conflicting, 
   conflicting: boolean;
   working: boolean;
   advanced: boolean;
+  finalField: boolean;
   onConfirm: (value: Clarification) => void;
   gwpPreview?: GwpPreview;
   pdf: string;
@@ -262,7 +270,7 @@ function ConfirmField({ field, fact, page, openPage, pages, draft, conflicting, 
       : conflicting ? `The readings disagree on ${fieldName(field).toLowerCase()}. Compare each value with its page in the original policy.`
       : field === "policy_type" ? "Copy the full policy title from the policy schedule."
       : field === "insurer" ? "Use the current insurer named in the policy schedule."
-      : field === "rto" ? "Enter the RTO code from the vehicle registration, such as MH01."
+      : field === "rto" ? "Copy the RTO code from the vehicle registration. For Delhi, include the class letter, such as DL-09C."
       : field === "fuel" ? "Use the fuel type printed in the vehicle details."
       : field === "engine_cc" ? "Use the cubic capacity printed in the vehicle details, in cc."
       : "Enter the value shown in the original policy."}</p>
@@ -315,7 +323,7 @@ function ConfirmField({ field, fact, page, openPage, pages, draft, conflicting, 
       </label> : citedPage > 0 && <p>Source · page {citedPage}</p>}
       {error && <p className="error" role="alert">{error}</p>}
       <button type="submit" className="button primary" disabled={working || !answer || !sourceReady}>
-        {draft ? "Update confirmation" : "Confirm value"}
+        {finalField ? "Update and recalculate" : draft ? "Update confirmation" : "Confirm value"}
       </button>
     </form>
   </article>;
@@ -331,7 +339,7 @@ function ReviewDesk({ fields, required, conflicts, drafts, report, run, pdf, wor
   run: Run;
   pdf: string;
   working: boolean;
-  onConfirm: (value: ReviewSubmission) => Promise<void>;
+  onConfirm: (value: PolicyReviewSubmission) => Promise<void>;
   onClose: () => void;
 }) {
   const [selection, setSelection] = useState(fields[0]);
@@ -359,6 +367,7 @@ function ReviewDesk({ fields, required, conflicts, drafts, report, run, pdf, wor
   const busy = working || checking;
   const answers = Object.values(drafts);
   const uncheckedConflicts = conflicts.some(name => !drafts[name]);
+  const finalField = !pending.some(name => name !== field) && !conflicts.some(name => name !== field && !drafts[name]);
   const canSave = checked && answers.length > 0;
   const ready = canSave && pending.length === 0 && !uncheckedConflicts;
   const partial = canSave && !ready;
@@ -406,7 +415,7 @@ function ReviewDesk({ fields, required, conflicts, drafts, report, run, pdf, wor
     openPage(drafts[next]?.page ?? report.fields[next]?.evidence.find(source => source.page)?.page ?? 1);
   }
 
-  async function checkRemaining(confirmations = answers) {
+  async function checkRemaining(confirmations = answers, finishWhenReady = false) {
     if (preview.current || saving.current) return;
     const controller = new AbortController();
     preview.current = controller;
@@ -433,7 +442,9 @@ function ReviewDesk({ fields, required, conflicts, drafts, report, run, pdf, wor
         requestAnimationFrame(() => picker.current?.focus());
         return;
       }
-      requestAnimationFrame(() => saveButton.current?.focus());
+      if (!finishWhenReady || !await save(confirmations, true)) {
+        requestAnimationFrame(() => saveButton.current?.focus());
+      }
     } catch (error) {
       if (!controller.signal.aborted) {
         setError(error instanceof Error ? error.message : "Could not check the remaining details.");
@@ -448,20 +459,27 @@ function ReviewDesk({ fields, required, conflicts, drafts, report, run, pdf, wor
     if (working || preview.current || saving.current) return;
     onDraft(answer);
     setLastConfirmed(fieldName(answer.field));
-    void checkRemaining(Object.values({ ...drafts, [answer.field]: answer }));
+    void checkRemaining(Object.values({ ...drafts, [answer.field]: answer }), true);
   }
 
-  async function submit() {
-    if (!canSave || busy || preview.current || saving.current) return;
+  async function save(confirmations: Clarification[], guided: boolean) {
+    if (saving.current) return false;
     saving.current = true;
     setError("");
     try {
-      await onConfirm({ confirmations: answers, revision: run.revision, ...(ready && { guided: true }) });
+      await onConfirm({ confirmations, revision: run.revision, ...(guided && { guided: true }) });
+      return true;
     } catch (error) {
       setError(error instanceof Error ? error.message : "Could not save the review. Try again.");
+      return false;
     } finally {
       saving.current = false;
     }
+  }
+
+  function submit() {
+    if (!canSave || busy || preview.current) return;
+    void save(answers, ready);
   }
 
   return <dialog ref={dialog} className="review-desk" aria-labelledby="review-title" onClose={onClose}
@@ -518,7 +536,8 @@ function ReviewDesk({ fields, required, conflicts, drafts, report, run, pdf, wor
           </select>
         </label>
         <ConfirmField key={field} field={field} fact={report.fields[field]} page={currentPage} openPage={openPage} pages={pages}
-          draft={drafts[field]} conflicting={fieldConflicts.has(field)} working={busy} advanced={Boolean(lastConfirmed)} onConfirm={confirm}
+          draft={drafts[field]} conflicting={fieldConflicts.has(field)} working={busy} advanced={Boolean(lastConfirmed)}
+          finalField={finalField} onConfirm={confirm}
           gwpPreview={report.gwp_preview} pdf={pdf} />
       </div>
     </div>
@@ -582,6 +601,64 @@ function Trace({ steps, pdf }: { steps: Report["trace"]; pdf: string }) {
 
 type Panel = "trace" | "facts";
 
+function RateCardForm({ question, decision, working, onSave }: {
+  question: RateCardQuestion;
+  decision?: RateCardReview;
+  working: boolean;
+  onSave: (review: RateCardReview) => Promise<void>;
+}) {
+  const name = useId();
+  const [applies, setApplies] = useState(decision?.applies);
+  const [source, setSource] = useState(decision?.source ?? "");
+  const [error, setError] = useState("");
+  const saving = useRef(false);
+  const unchanged = decision?.applies === applies && (decision?.source ?? "") === source.trim();
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (working || saving.current || applies === undefined || unchanged) return;
+    const reference = source.trim();
+    if (applies && !reference) {
+      setError("Enter a source confirming that the rate card applies.");
+      return;
+    }
+    setError("");
+    saving.current = true;
+    try {
+      await onSave({ key: question.key, applies, ...(reference && { source: reference }) });
+    } catch (error) {
+      setError(error instanceof Error ? error.message : "Could not save the rate-card decision.");
+    } finally {
+      saving.current = false;
+    }
+  }
+  return <form className="run-rate-review" onSubmit={submit}>
+    <fieldset disabled={working}>
+      <legend>Does the cited {question.column} rate card apply on {question.date}?</legend>
+      <label><input type="radio" name={name} checked={applies === true} onChange={() => {
+        setApplies(true); setSource(decision?.applies === true ? decision.source ?? "" : ""); setError("");
+      }} />
+        Yes, this rate card applies
+      </label>
+      <label><input type="radio" name={name} checked={applies === false} onChange={() => {
+        setApplies(false); setSource(decision?.applies === false ? decision.source ?? "" : ""); setError("");
+      }} />
+        No, a different rate card is needed
+      </label>
+      {applies !== undefined && <label className="run-rate-source">
+        {applies ? "Confirmation source" : "Source (optional)"}
+        <input value={source} onChange={event => { setSource(event.target.value); setError(""); }}
+          maxLength={220} required={applies}
+          placeholder="For example, Tata AIG email and date" />
+      </label>}
+    </fieldset>
+    {error && <p role="alert" className="error">{error}</p>}
+    <button type="submit" className="button primary"
+      disabled={working || unchanged || applies === undefined || (applies && !source.trim())}>
+      {working ? "Saving…" : "Save and recalculate"}
+    </button>
+  </form>;
+}
+
 type RunResultProps = {
   run: Run;
   preferences?: Preferences;
@@ -605,6 +682,11 @@ export function RunResult({ run, working = false, onProcess, onConfirm, preferen
 
   const required = report && !run.deleting_at && pdf ? requiredReviewFields(report) : [];
   const conflicts = report ? conflictFields(report).filter(field => required.includes(field)) : [];
+  const policyReason = report?.blockers?.find(blocker => blocker.kind === "policy_fact" &&
+    blocker.fields.some(field => required.includes(field)))?.reason;
+  const gridRequests = report?.blockers?.filter(blocker =>
+    blocker.kind === "grid" && report[blocker.component].next_step) ?? [];
+  const rateQuestion = onConfirm && !run.deleting_at ? report?.rate_card_question : undefined;
   const traceStart = report?.rating_trace_start ?? 0;
   const decisions = report?.trace.slice(traceStart) ?? [];
   const policyTrace = report?.trace.slice(0, traceStart) ?? [];
@@ -612,7 +694,10 @@ export function RunResult({ run, working = false, onProcess, onConfirm, preferen
   const [reviewQueue, setReviewQueue] = useState<string[]>([]);
   const [drafts, setDrafts] = useState<Record<string, Clarification>>({});
   const [confirmationMessage, setConfirmationMessage] = useState("");
-  const reviewAction = conflicts.length ? "Resolve OCR conflicts" : "Verify policy details";
+  const brokerageGwp = required.length === 1 && required[0] === "eligible_private_car_gwp";
+  const reviewAction = brokerageGwp ? "Add brokerage GWP" : conflicts.length ? "Resolve OCR conflicts" :
+    required.length === 1 && required[0] === "rto" ? "Verify registration code" : "Verify policy details";
+  const alternative = report?.od.alternative_review_field ?? report?.tp.alternative_review_field;
 
   function openReview(field?: string) {
     setConfirmationMessage("");
@@ -692,13 +777,20 @@ export function RunResult({ run, working = false, onProcess, onConfirm, preferen
         <p>{notice}</p>
         <button type="button" className="button secondary" onClick={onProcess} disabled={working}>Retry OCR from saved PDF</button>
       </div>}
-      {required.length > 0 && <section className="run-review-prompt" aria-labelledby="required-review-title">
+      {required.length > 0 && <section className="run-review-prompt" data-brokerage={brokerageGwp || undefined} aria-labelledby="required-review-title">
         <header>
           <div>
-            <h2 id="required-review-title">{required.length === 1 ? "One policy detail to review" : `${required.length} policy details to review`}</h2>
-            <p>Check these details against the original PDF.</p>
+            <h2 id="required-review-title">{brokerageGwp ? "Brokerage GWP needed for own damage" :
+              required.length === 1 ? "One policy detail to review" : `${required.length} policy details to review`}</h2>
+            <p>{brokerageGwp ? "Get the eligible private-car GWP from the brokerage records to choose the rate slab."
+              : policyReason || "Check these details against the original PDF."}</p>
           </div>
-          <button type="button" className="button primary" onClick={() => openReview()}>{reviewAction}</button>
+          <div className="run-review-actions">
+            <button type="button" className="button primary" onClick={() => openReview()}>{reviewAction}</button>
+            {alternative && <button type="button" className="button secondary" onClick={() => openReview(alternative)}>
+              Verify printed vehicle class
+            </button>}
+          </div>
         </header>
         <ul>
           {required.map(field => {
@@ -709,13 +801,31 @@ export function RunResult({ run, working = false, onProcess, onConfirm, preferen
               <button type="button" className="run-review-field" onClick={() => openReview(field)}>
                 {fieldName(field)}
               </button>
-              <p>{factReason(fact?.reason ?? "")}</p>
+              <p>{field === "eligible_private_car_gwp"
+                ? "Include comprehensive and stand-alone own damage. Exclude stand-alone third party."
+                : factReason(fact?.reason ?? "")}</p>
               {pages.length > 0 && <div className="run-citation-links">
                 {pages.map(page => <Citation key={page} source={{ file: run.filename, page }} pdf={pdf} />)}
               </div>}
             </li>;
           })}
         </ul>
+      </section>}
+      {(gridRequests.length > 0 || rateQuestion) && <section className="run-review-prompt" data-rate-evidence aria-labelledby="rate-evidence-title">
+        <h2 id="rate-evidence-title" tabIndex={-1}>{gridRequests.length > 0 ? "Rate card evidence needed" : "Rate card applicability"}</h2>
+        {gridRequests.map(blocker => <div key={blocker.component}>
+          <p><strong>{report[blocker.component].next_step}</strong></p>
+          <p>{blocker.reason}</p>
+          <Sources items={blocker.sources} pdf={pdf} />
+        </div>)}
+        {rateQuestion && gridRequests.length === 0 && <Sources items={[rateQuestion.source]} pdf={pdf} />}
+        {rateQuestion && onConfirm && <RateCardForm key={run.revision} question={rateQuestion}
+          decision={report.rate_card_review} working={working}
+          onSave={async rateCardReview => {
+            await onConfirm({ rateCardReview, revision: run.revision });
+            setConfirmationMessage("Rate-card decision saved. Commission recalculated.");
+            requestAnimationFrame(() => document.getElementById("rate-evidence-title")?.focus());
+          }} />}
       </section>}
       {notice && !run.can_retry_ocr && <details className="run-notice">
         <summary>OCR details</summary>
