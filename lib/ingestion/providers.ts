@@ -36,7 +36,7 @@ const FIELD_DISTINCTIONS: Partial<Record<Field, string>> = {
   net_od_premium: "Net OD Premium, distinct from Basic OD and Total Premium",
   basic_tp_premium: "Basic TP Premium, excluding tax and total premium",
   net_tp_premium: "Net TP Premium, distinct from Basic TP and Total Premium",
-  current_ncb: "Current-policy No Claim Bonus percentage, distinct from previous-policy NCB and rupee discount",
+  current_ncb: "Look for the No Claim Bonus or Less: No Claim Bonus row in the current own-damage premium schedule. Copy the printed percentage with its row label and percent sign. Stop the quote before the rupee discount. Omit percentages from Previous Insurance Details.",
   insurer: "Current-policy insurer, distinct from previous insurer",
   previous_insurer: "Previous-policy insurer, distinct from current insurer",
   start_date: "Current-policy coverage start date, distinct from previous-policy dates and issue date",

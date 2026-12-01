@@ -192,6 +192,12 @@ export function hdfc(policy: Facts): Parts {
     cite("The applicable fuel columns agree, so fuel does not change the OD rate.", 1,
       `Zone ${zone}, ${cover} Petrol and Non-Petrol NCB columns`);
   }
+  const ncbCanResolveUnknownFuel = !fuel && rows.every(row => row[offset] === row[offset + 1]);
+  if (validNcb === null && !newBusiness && !sameRate && (nonPetrol || ncbCanResolveUnknownFuel)) {
+    const reason = "Confirm the current policy’s no-claim bonus percentage from its premium schedule before selecting the own-damage rate.";
+    cite(reason, 1, `Zone ${zone}, ${cover} fuel and NCB columns`, ["current_ncb"]);
+    return finish("ambiguous", reason, null, ["current_ncb"]);
+  }
 
   if (gwp === null) {
     const reason = `Zone ${zone}. Confirm eligible private-car GWP to select the OD slab. The slab uses comprehensive plus stand-alone OD GWP and excludes stand-alone TP.`;

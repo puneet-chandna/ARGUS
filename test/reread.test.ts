@@ -130,6 +130,30 @@ test("multiple blocking fields on one page share a single call", async () => {
   assert.equal(result.fields.engine_cc.value, null);
 });
 
+test("the HDFC registration reread also corroborates a current NCB reading on the same page", async () => {
+  const ncb = { field: "current_ncb" as const, value: "35", quote: "Less: No Claim Bonus (35%)", box: null };
+  const rto = { field: "rto" as const, value: "HR26", quote: "RTO: HR26", box: null };
+  const previousNcb = { ...ncb, value: "25", quote: "Previous NCB: 25%" };
+  const common: PageRead["candidates"] = [
+    { field: "insurer", value: "HDFC ERGO General Insurance Company Limited", quote: "HDFC ERGO General Insurance Company Limited", box: null },
+    { field: "policy_type", value: "Private Car Comprehensive Policy", quote: "Private Car Comprehensive Policy", box: null },
+    { field: "start_date", value: "2026-03-29", quote: "Policy start date: 2026-03-29", box: null },
+  ];
+  const page = (reader: PageRead["reader"], candidates: PageRead["candidates"]): PageRead => ({
+    reader, model: reader, page: 1, candidates, transcript: candidates.map(candidate => candidate.quote).join("\n"),
+  });
+  const s = setup([page("nvidia-super-vl", [...common, rto, ncb]), page("sarvam", [...common, previousNcb])]);
+  assert.deepEqual(applyRating(s.extraction).review_fields, ["rto"]);
+  const result = await targetedReread(s.extraction, s.context, { ...s.options,
+    read: async (reader, _page, _image, _signal, requested) => {
+      assert.deepEqual(requested, ["rto", "current_ncb"]);
+      return page(reader, [rto, ncb]);
+    },
+  });
+  assert.equal(result.fields.current_ncb.value, "35");
+  assert.deepEqual(applyRating(result).review_fields, ["eligible_private_car_gwp"]);
+});
+
 test("grounded candidates outrank policy boilerplate when choosing the only page", async () => {
   const initial = reading("sarvam", "1086"); initial.page = 2;
   const other = { ...reading("nvidia-super-vl", "1086"), page: 2 };

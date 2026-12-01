@@ -319,6 +319,29 @@ test("HDFC asks for and credits an eligible GWP source independently of policy f
   }
 });
 
+test("the HDFC sample clears the printed NCB before asking for brokerage GWP", () => {
+  const sample: Report = JSON.parse(readFileSync(new URL("../submission/pvt-car-comprehensive-hdfc-ergo.json", import.meta.url), "utf8"));
+  const report = applyRating({ ...sample, fields: { ...sample.fields, current_ncb: {
+    value: null, status: "needs_review", reason: "insufficient_agreement",
+    evidence: [{ file: sample.filename, page: 1, reader: "nvidia-super-vl", model: "test",
+      raw: "35", quote: "Less: No Claim Bonus (35%)", box: null }],
+  } } });
+  assert.deepEqual(requiredReviewFields(report), ["current_ncb"]);
+  assert.ok(report.blockers.some(blocker => blocker.component === "od" && blocker.sources.some(source =>
+    source.file === sample.filename && source.page === 1)));
+  const confirmed = clarify(report, { field: "current_ncb", value: "35%", page: 1 }, 9);
+  assert.deepEqual(requiredReviewFields(confirmed), ["eligible_private_car_gwp"]);
+  assert.equal(confirmed.od.rate, null);
+  assert.match(confirmed.trace.find(step => step.step.includes("Current NCB"))?.step ?? "", /35%/);
+  assert.equal(confirmed.fields.fuel?.value ?? null, null);
+
+  const quoted = clarifyBatch(confirmed, [{
+    field: "eligible_private_car_gwp", value: "25000", source: "Test brokerage ledger",
+  }], 9);
+  assert.deepEqual(requiredReviewFields(quoted), []);
+  assert.deepEqual([quoted.od.status, quoted.od.rate, quoted.tp.status], ["resolved", "17.5", "unsupported"]);
+});
+
 test("a rating blocker keeps an accepted OCR value open for correction", () => {
   const facts = { insurer: "HDFC ERGO", policy_type: "Private Car Comprehensive Policy",
     rto: "HR26", start_date: "2025-02-01", current_ncb: "0", fuel: "hydrogen", business_type: "renewal" };

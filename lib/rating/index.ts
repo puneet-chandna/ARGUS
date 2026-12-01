@@ -17,7 +17,7 @@ const aliases: Record<keyof typeof engines, string[]> = {
   "tata-aig": ["tata aig", "tata aig general insurance"],
 };
 
-function insurerName(value = "") {
+export function insurerName(value = "") {
   const name = tidy(value).replace(/(?: (?:co|company|limited|ltd))+$/, "");
   return (Object.keys(aliases) as (keyof typeof aliases)[]).find(key => aliases[key].includes(name)) ?? name;
 }
@@ -94,7 +94,7 @@ export function rate(facts: Facts, pendingDates: readonly string[] = [], rateCar
   });
   return {
     ...parts, blockers, status, rule_version: (insurer === "tata-aig" ? `${RATE_CARD_VERSION}-tata-rto-v10` :
-      insurer === "hdfc-ergo" ? `${RATE_CARD_VERSION}-hdfc-od-v7` :
+      insurer === "hdfc-ergo" ? `${RATE_CARD_VERSION}-hdfc-od-v8` :
       insurer === "godigit" ? `${RATE_CARD_VERSION}-digit-age-v5` :
       insurer === "reliance-indusind" ? `${RATE_CARD_VERSION}-reliance-v6` : RATE_CARD_VERSION) + "-evidence-v3",
     business_type: businessType || null,

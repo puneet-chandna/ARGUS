@@ -2,6 +2,7 @@ import { canonical, decide, FIELDS, grounded, type Field, type PageRead, type Re
 import type { Extraction, RereadContext } from "./ingestion/index.ts";
 import { liveKey, readLive, READER_LANES, TARGETED_PROTOCOL } from "./ingestion/providers.ts";
 import { applyRating } from "./report.ts";
+import { insurerName } from "./rating/index.ts";
 
 const labels: Partial<Record<Field, RegExp>> = {
   insurer: /\b(?:insurer|insurance)\b/i,
@@ -53,10 +54,18 @@ export async function targetedReread(extraction: Extraction, context: RereadCont
     b.candidateFields - a.candidateFields || b.requested.length - a.requested.length || a.page - b.page);
   const target = pages[0];
   if (!target) return extraction;
+  const requested = [...target.requested];
+  const ncb = report.fields.current_ncb;
+  if (report.od.status === "ambiguous" && insurerName(report.fields.insurer?.value ?? "") === "hdfc-ergo" &&
+    ncb?.status === "needs_review" && !requested.includes("current_ncb") && ncb.evidence.some(source =>
+      source.page === target.page && source.scope !== "previous_policy" &&
+      grounded({ field: "current_ncb", value: source.raw, quote: source.quote, box: source.box }, source.quote))) {
+    requested.push("current_ncb");
+  }
   const available = options.available ?? (reader => Boolean(liveKey(reader)));
   const observed = decide(extraction.filename, target.reads, !Object.keys(extraction.reader_failures).length);
   // Quote-only observations can be grounded by an independent same-page transcript.
-  const support = (reader: Reader) => target.requested.filter(field => observed[field].status !== "rejected" &&
+  const support = (reader: Reader) => requested.filter(field => observed[field].status !== "rejected" &&
     observed[field].evidence.some(source => source.reader === reader && canonical(field, source.raw) !== null)).length;
   const failures = extraction.reader_failures[target.page];
   const reader = READER_LANES.flat().filter(reader => available(reader) && !context.haltedReaders.has(reader))
@@ -64,7 +73,7 @@ export async function targetedReread(extraction: Extraction, context: RereadCont
       Number(a === "gemini-flash") - Number(b === "gemini-flash"))[0];
   if (!reader) return extraction;
   const attempt: NonNullable<Extraction["reread"]> = {
-    page: target.page, fields: target.requested, reader, protocol: TARGETED_PROTOCOL, outcome: "failed",
+    page: target.page, fields: requested, reader, protocol: TARGETED_PROTOCOL, outcome: "failed",
   };
   let reserved = false;
   try {
@@ -76,21 +85,21 @@ export async function targetedReread(extraction: Extraction, context: RereadCont
     reserved = true;
     context.signal.throwIfAborted();
     options.onSend?.(target.page);
-    const response = await (options.read ?? readLive)(reader, target.page, image, context.signal, target.requested);
+    const response = await (options.read ?? readLive)(reader, target.page, image, context.signal, requested);
     context.signal.throwIfAborted();
     if (response.reader !== reader || response.page !== target.page) return { ...extraction, reread: attempt };
     const reading = { ...response, protocol: TARGETED_PROTOCOL,
-      candidates: response.candidates.filter(candidate => target.requested.includes(candidate.field)) };
+      candidates: response.candidates.filter(candidate => requested.includes(candidate.field)) };
     const decisions = decide(extraction.filename, [...context.reads, reading], !Object.keys(extraction.reader_failures).length);
     const updated = { ...extraction.fields };
-    for (const field of target.requested) {
+    for (const field of requested) {
       const before = extraction.fields[field];
       const after = decisions[field];
       const evidence = [...new Map([...(before?.evidence ?? []), ...after.evidence].map(source => [JSON.stringify(source), source])).values()];
       updated[field] = before?.reason === "conflicting_readings"
         ? { ...before, evidence } : { ...after, evidence };
     }
-    const accepted = target.requested.some(field => updated[field].status === "accepted");
+    const accepted = requested.some(field => updated[field].status === "accepted");
     return { ...extraction, fields: updated, reread: { ...attempt, outcome: accepted ? "accepted" : "unresolved" } };
   } catch {
     cancellation.throwIfAborted();
